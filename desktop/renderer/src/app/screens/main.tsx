@@ -4,6 +4,7 @@ import type { ConfigViewModel, JobDetail, JobStatus, ProviderStatus } from "../.
 import type { RenderProps } from "../types";
 import { CheckItem, Chip, Chrome, Divider, Footer, Segment, SettingsEntry, Toggle } from "../components";
 import { useRuntimeText, useT } from "../i18n";
+import { outputTypeNeedsTranslation, providerCanRun, providerNameFromId } from "../providerHelpers";
 
 const MAX_VISIBLE_SELECTED_FILES = 40;
 
@@ -303,7 +304,7 @@ export function AdvancedSettings(props: RenderProps) {
       <div className="settings-grid">
         <label>{t("Subtitle language")}<select value={props.config.defaultLanguage} onChange={(event) => void props.updateConfig({ defaultLanguage: event.target.value })}><option value="auto">{t("Auto detect")}</option><option value="zh">{t("Chinese")}</option><option value="en">{t("English")}</option><option value="ja">{t("Japanese")}</option><option value="ko">{t("Korean")}</option></select></label>
         <label>{t("Target language")}<select value={props.config.targetLanguage} onChange={(event) => void props.updateConfig({ targetLanguage: event.target.value })}><option value="zh">{t("Simplified Chinese")}</option><option value="en">{t("English")}</option><option value="ja">{t("Japanese")}</option><option value="ko">{t("Korean")}</option></select></label>
-        <label>{t("Transcription Provider")}<select disabled={availableASRProviders.length === 0} value={selectedASRProvider} onChange={(event) => void props.updateConfig({ asrProvider: event.target.value })}>{availableASRProviders.length > 0 ? availableASRProviders.map((provider) => <option key={provider.id} value={provider.id}>{providerDisplayName(provider.id, provider.name, t)}</option>) : <option value="">{t("No available Provider")}</option>}</select></label>
+        <label>{t("Transcription Provider")}<select disabled={availableASRProviders.length === 0} value={selectedASRProvider} onChange={(event) => void props.updateConfig({ asrProvider: event.target.value })}>{availableASRProviders.length > 0 ? availableASRProviders.map((provider) => <option key={provider.id} value={provider.id}>{providerNameFromId(provider.id, t, provider.name)}</option>) : <option value="">{t("No available Provider")}</option>}</select></label>
         <label>{t("Device")}<select value={props.config.device} onChange={(event) => void props.updateConfig({ device: event.target.value as ConfigViewModel["device"] })}><option value="auto">{t("Auto")}</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
       </div>
       <div className="between"><span>{t("Output content")}</span><Segment items={outputTypes.map((item) => item.label)} active={outputTypeIndex} onSelect={(index) => selectOutputType(outputTypes[index].value)} /></div>
@@ -330,23 +331,6 @@ function dubbingModeLabel(mode: NonNullable<ConfigViewModel["dubbingMode"]>, t: 
   return t("Mode subtitle only");
 }
 
-function outputTypeNeedsTranslation(outputType: ConfigViewModel["outputType"]): boolean {
-  return outputType === "translated_srt" || outputType === "bilingual_srt";
-}
-
-function providerDisplayName(providerId: string, fallback: string, t: (key: string) => string): string {
-  const labels: Record<string, string> = {
-    "local-faster-whisper": "Local Faster Whisper",
-    "local-whisper-cpp": "Local whisper.cpp",
-    "api-openai-transcription": "OpenAI Transcription API",
-    "local-nllb-ct2": "Local NLLB Translation",
-    "web-bing": "Bing Web Translation",
-    "web-google": "Google Web Translation",
-    "api-openai-chat": "OpenAI-compatible Translation API"
-  };
-  return t(labels[providerId] ?? fallback);
-}
-
 export function availableProviderOptions(providers: ProviderStatus[], capability: ProviderStatus["capability"]): ProviderStatus[] {
   return providers.filter((provider) => provider.capability === capability && providerCanRun(provider));
 }
@@ -354,13 +338,6 @@ export function availableProviderOptions(providers: ProviderStatus[], capability
 function translationOutputReady(config: ConfigViewModel, providers: RenderProps["providers"], translationReady: boolean): boolean {
   const provider = providers.find((item) => item.id === config.translationProvider);
   return translationReady && Boolean(provider && providerCanRun(provider));
-}
-
-function providerCanRun(provider: ProviderStatus): boolean {
-  if (!provider.enabled || provider.state !== "available") {
-    return false;
-  }
-  return provider.kind !== "api" || provider.checkMode === "live";
 }
 
 export function MainMissing({ setScreen, installModel, translationReady, models, modelInstallJobs }: RenderProps) {

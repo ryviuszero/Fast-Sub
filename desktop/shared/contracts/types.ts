@@ -55,6 +55,7 @@ export interface EnvironmentStatus {
   memory: string;
   disk: string;
   gpuSummary?: string;
+  modelStorePath?: string;
   localTranscriptionReady: boolean;
   localTranslationReady: boolean;
   ffmpegReady: boolean;
@@ -265,6 +266,24 @@ export interface LocalDataCleanupResult {
   skipped: string[];
 }
 
+export interface LocalWeightMatch {
+  modelId: string;
+  modelName: string;
+  sourcePath: string;
+  targetPath: string;
+  sizeBytes: number;
+  sha256: string;
+  linked: boolean;
+  mode: string;
+}
+
+export interface LocalWeightScanResult {
+  scannedRoots: string[];
+  matches: LocalWeightMatch[];
+  reusedCount: number;
+  savedBytes: number;
+}
+
 export interface FastSubClient {
   health(): Promise<HealthStatus>;
   version(): Promise<string>;
@@ -285,6 +304,7 @@ export interface FastSubClient {
   createModelInstallJob(modelId: string): Promise<JobDetail>;
   verifyModel(modelId: string): Promise<ModelStatus>;
   removeModel(modelId: string): Promise<ModelStatus>;
+  scanLocalWeights?(apply?: boolean): Promise<LocalWeightScanResult>;
   listProviders(): Promise<ProviderStatus[]>;
   testProvider(providerId: string, mode: "static" | "live"): Promise<ProviderStatus>;
   createJob(request: CreateJobRequest): Promise<JobDetail>;

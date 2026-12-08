@@ -202,11 +202,14 @@ func main() {
       if os.Getenv("FAST_SUB_FAKE_WHISPER_HELP_MODE") == "srt_only" {
         fmt.Println("--output-srt -osrt --output-file -of --no-prints -np --language auto")
       } else {
-        fmt.Println("--output-json -oj --output-json-full --output-srt -osrt --output-file -of --no-prints -np --language auto")
+        fmt.Println("--output-json -oj --output-json-full --output-srt -osrt --output-file -of --no-prints -np --no-gpu -ng --threads -t --language auto")
       }
       return
     }
     if arg == "--version" { fmt.Println("whisper.cpp fake 1.0"); return }
+  }
+  if argsLog := os.Getenv("FAST_SUB_FAKE_WHISPER_ARGS_LOG"); argsLog != "" {
+    _ = os.WriteFile(argsLog, []byte(fmt.Sprintf("%q\n", os.Args[1:])), 0600)
   }
   outputBase := ""
   format := "json"
@@ -283,5 +286,50 @@ func TestParseWhisperCPPJSONShapes(t *testing.T) {
 	}
 	if language != "ja" || len(segments) != 1 || !strings.Contains(segments[0].Text, "こんにちは") {
 		t.Fatalf("language=%s segments=%#v", language, segments)
+	}
+}
+
+func TestTranscribePassesDeviceAndThreadFlags(t *testing.T) {
+	binary := fakeWhisperBinary(t)
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "args.log")
+	t.Setenv("FAST_SUB_FAKE_WHISPER_ARGS_LOG", argsLog)
+	_, appErr := Transcribe(context.Background(), Options{
+		Command:   binary,
+		AudioPath: writeFile(t, filepath.Join(dir, "audio.wav"), "wav"),
+		ModelPath: writeFile(t, filepath.Join(dir, "model.bin"), "model"),
+		JobDir:    mkdir(t, filepath.Join(dir, "job-cpu")),
+		Language:  "en",
+		Device:    "cpu",
+		Threads:   4,
+	})
+	if appErr != nil {
+		t.Fatalf("cpu Transcribe error = %v", appErr)
+	}
+	cpuRaw, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cpuRaw), `"-ng"`) || !strings.Contains(string(cpuRaw), `"-t" "4"`) {
+		t.Fatalf("expected -ng and -t 4 in args, got %s", cpuRaw)
+	}
+
+	_, appErr = Transcribe(context.Background(), Options{
+		Command:   binary,
+		AudioPath: writeFile(t, filepath.Join(dir, "audio.wav"), "wav"),
+		ModelPath: writeFile(t, filepath.Join(dir, "model.bin"), "model"),
+		JobDir:    mkdir(t, filepath.Join(dir, "job-cuda")),
+		Language:  "en",
+		Device:    "cuda",
+	})
+	if appErr != nil {
+		t.Fatalf("cuda Transcribe error = %v", appErr)
+	}
+	cudaRaw, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cudaRaw), `"-ng"`) {
+		t.Fatalf("did not expect -ng on cuda device, got %s", cudaRaw)
 	}
 }

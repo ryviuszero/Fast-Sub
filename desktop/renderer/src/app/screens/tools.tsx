@@ -2,6 +2,7 @@ import { useRef, useState, type DragEvent } from "react";
 import type { RenderProps } from "../types";
 import { Chrome, SettingRow, SettingsEntry } from "../components";
 import { useT } from "../i18n";
+import { providerCanRun, providerNameFromId } from "../providerHelpers";
 
 export function ToolTranslate({ setScreen, openProviderSettings, startToolJob, translationReady, providers, config, updateConfig }: RenderProps) {
   const t = useT();
@@ -49,7 +50,7 @@ export function ToolTranslate({ setScreen, openProviderSettings, startToolJob, t
       <main className="content-flow">
         <div><h2>{t("Translate existing SRT")}</h2><span className="caption">{t("Standalone translate tool description")}</span></div>
         <input ref={srtInputRef} aria-label={t("Choose SRT file")} className="native-file-picker" type="file" accept=".srt,.txt,.text,.md,.markdown,text/plain,text/markdown" onChange={(event) => pickSrt(event.currentTarget.files)} />
-        <section className="drop-zone small" onClick={() => srtInputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={dropSrt}><h2>{t("Drop SRT file")}</h2><span>{srtName}</span><div className="row gap-8"><button className="btn" onClick={(event) => { event.stopPropagation(); srtInputRef.current?.click(); }}>{t("Choose SRT")}</button><button className="btn ghost" onClick={(event) => event.stopPropagation()}>{t("Paste subtitle text")}</button></div></section>
+        <section className="drop-zone small" onClick={() => srtInputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={dropSrt}><h2>{t("Drop SRT file")}</h2><span>{srtName}</span><div className="row gap-8"><button className="btn" onClick={(event) => { event.stopPropagation(); srtInputRef.current?.click(); }}>{t("Choose SRT")}</button></div></section>
         {!canTranslate && (
           <section className="panel warn-panel">
             <h2>{t("Translation environment not ready")}</h2>
@@ -84,27 +85,7 @@ export function ToolTranslate({ setScreen, openProviderSettings, startToolJob, t
 function providerOptionLabel(provider: RenderProps["providers"][number], t: (key: string) => string): string {
   const prefix = provider.kind === "local" ? t("Local") : provider.kind === "web" ? t("Web") : provider.kind === "api" ? "API" : "Native";
   const state = provider.state === "available" ? "" : ` (${provider.kind === "api" && provider.state === "missing_api_key" ? t("Needs connection check") : providerStateLabel(provider.state, t)})`;
-  return `${prefix} · ${providerDisplayName(provider.id, t)}${state}`;
-}
-
-function providerCanRun(provider: RenderProps["providers"][number]): boolean {
-  if (!provider.enabled || provider.state !== "available") {
-    return false;
-  }
-  return provider.kind !== "api" || provider.checkMode === "live";
-}
-
-function providerDisplayName(providerId: string, t: (key: string) => string): string {
-  const labels: Record<string, string> = {
-    "local-faster-whisper": "Local Faster Whisper",
-    "local-whisper-cpp": "Local whisper.cpp",
-    "api-openai-transcription": "OpenAI Transcription API",
-    "local-nllb-ct2": "Local NLLB Translation",
-    "web-bing": "Bing Web Translation",
-    "web-google": "Google Web Translation",
-    "api-openai-chat": "OpenAI-compatible Translation API"
-  };
-  return t(labels[providerId] ?? providerId);
+  return `${prefix} · ${providerNameFromId(provider.id, t)}${state}`;
 }
 
 function providerStateLabel(state: RenderProps["providers"][number]["state"], t: (key: string) => string): string {

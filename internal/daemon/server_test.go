@@ -345,13 +345,13 @@ func TestServer_ShutdownCancelsRunningJob(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("runner did not receive daemon shutdown cancellation")
 	}
-	waitManagerStatus(t, server.manager, jobID, jobs.StatusCanceled)
+	server.Wait()
 	job, appErr := server.manager.Get(jobID)
 	if appErr != nil {
 		t.Fatal(appErr)
 	}
-	if job.Status == jobs.StatusSucceeded || job.Result != nil {
-		t.Fatalf("shutdown job should not succeed: %#v", job)
+	if job.Status != jobs.StatusCanceled || job.Result != nil {
+		t.Fatalf("shutdown job = %#v, want canceled with nil result", job)
 	}
 }
 
@@ -690,6 +690,7 @@ func newTestHTTPServerWithRoot(t *testing.T, runner jobs.Runner) (*httptest.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.manager.Shutdown)
 	return httptest.NewServer(s), root
 }
 
@@ -904,3 +905,173 @@ func TestServer_ConcurrentConfigReadWrite(t *testing.T) {
 	}
 }
 
+func TestServer_SystemEndpointAndModelStoreDir(t *testing.T) {
+	server, err := New(Config{
+		Token:   "test-token",
+		JobRoot: t.TempDir(),
+		Runner:  fakeRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server)
+	defer srv.Close()
+
+	unauthResp, _ := request(t, srv.URL, http.MethodGet, "/v1/system", "", nil, "")
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/system unauth status=%d, want 401", unauthResp.StatusCode)
+	}
+
+	resp, body := request(t, srv.URL, http.MethodGet, "/v1/system", "test-token", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/system status=%d body=%s", resp.StatusCode, body)
+	}
+	var sysEnv struct {
+		Result struct {
+			OS            string `json:"os"`
+			Arch          string `json:"arch"`
+			CPUCount      int    `json:"cpu_count"`
+			GPUBackend    string `json:"gpu_backend"`
+			GPUSummary    string `json:"gpu_summary"`
+			ModelStoreDir string `json:"model_store_dir"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &sysEnv); err != nil {
+		t.Fatalf("decode /v1/system: %v", err)
+	}
+	sys := sysEnv.Result
+	if sys.OS == "" || sys.Arch == "" || sys.CPUCount <= 0 || sys.GPUBackend == "" || sys.GPUSummary == "" || sys.ModelStoreDir == "" {
+		t.Fatalf("incomplete /v1/system payload: %+v body=%s", sys, body)
+	}
+
+	modelsResp, modelsBody := request(t, srv.URL, http.MethodGet, "/v1/models", "test-token", nil, "")
+	if modelsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/models status=%d body=%s", modelsResp.StatusCode, modelsBody)
+	}
+	var modelsEnv struct {
+		Result struct {
+			ModelStoreDir string `json:"model_store_dir"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(modelsBody, &modelsEnv); err != nil {
+		t.Fatalf("decode /v1/models: %v", err)
+	}
+	if modelsEnv.Result.ModelStoreDir == "" {
+		t.Fatalf("expected non-empty model_store_dir in /v1/models payload: %s", modelsBody)
+	}
+}
+
+func TestServer_ModelScanEndpoint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HF_HOME", "")
+	server, err := New(Config{
+		Token:   "test-token",
+		JobRoot: t.TempDir(),
+		Runner:  fakeRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server)
+	defer srv.Close()
+
+	getResp, _ := request(t, srv.URL, http.MethodGet, "/v1/models/scan", "test-token", nil, "")
+	if getResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /v1/models/scan status=%d, want 404", getResp.StatusCode)
+	}
+
+	emptyBodyResp, emptyBody := request(t, srv.URL, http.MethodPost, "/v1/models/scan", "test-token", nil, "")
+	if emptyBodyResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/models/scan empty body status=%d body=%s", emptyBodyResp.StatusCode, emptyBody)
+	}
+
+	scanDir := t.TempDir()
+	resp, body := request(t, srv.URL, http.MethodPost, "/v1/models/scan", "test-token", map[string]any{
+		"roots": []string{scanDir},
+		"apply": false,
+	}, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/models/scan status=%d body=%s", resp.StatusCode, body)
+	}
+	var scanEnv struct {
+		Result struct {
+			ScannedRoots []string `json:"scanned_roots"`
+			Matches      []any    `json:"matches"`
+			ReusedCount  int      `json:"reused_count"`
+			SavedBytes   int64    `json:"saved_bytes"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &scanEnv); err != nil {
+		t.Fatalf("decode /v1/models/scan: %v", err)
+	}
+	payload := scanEnv.Result
+	if payload.ScannedRoots == nil || len(payload.ScannedRoots) != 1 || payload.Matches == nil || payload.ReusedCount != 0 || payload.SavedBytes != 0 {
+		t.Fatalf("unexpected /v1/models/scan payload: %+v body=%s", payload, body)
+	}
+}
+
+func TestServer_Round16ConfigPersistenceAndValidation(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "fast-sub.toml")
+	server, err := New(Config{
+		Token:      "test-token",
+		JobRoot:    t.TempDir(),
+		ConfigPath: configPath,
+		Runner:     fakeRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server)
+	defer srv.Close()
+
+	for _, badPatch := range []map[string]any{
+		{"dubbing_mode": "bogus"},
+		{"context_polish_mode": "invalid_mode"},
+		{"context_polish_preset": 123},
+	} {
+		resp, body := request(t, srv.URL, http.MethodPatch, "/v1/config", "test-token", map[string]any{
+			"schema_version": 1,
+			"patch":          badPatch,
+		}, "")
+		if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(body, []byte(`"invalid_config"`)) {
+			t.Fatalf("patch %v expected 400 invalid_config, got status=%d body=%s", badPatch, resp.StatusCode, body)
+		}
+	}
+
+	resp, body := request(t, srv.URL, http.MethodPatch, "/v1/config", "test-token", map[string]any{
+		"schema_version": 1,
+		"patch": map[string]any{
+			"dubbing_mode":          "full_dub",
+			"context_polish_mode":   "local_ollama",
+			"context_polish_preset": "anime",
+		},
+	}, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid Round 16 patch status=%d body=%s", resp.StatusCode, body)
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`dubbing_mode = "full_dub"`)) ||
+		!bytes.Contains(raw, []byte(`context_polish_mode = "local_ollama"`)) ||
+		!bytes.Contains(raw, []byte(`context_polish_preset = "anime"`)) {
+		t.Fatalf("config file did not persist Round 16 fields: %s", raw)
+	}
+
+	restarted, err := New(Config{
+		Token:      "test-token",
+		JobRoot:    t.TempDir(),
+		ConfigPath: configPath,
+		Runner:     fakeRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.runtimeConfig.DubbingMode != "full_dub" ||
+		restarted.runtimeConfig.ContextPolishMode != "local_ollama" ||
+		restarted.runtimeConfig.ContextPolishPreset != "anime" {
+		t.Fatalf("restarted Round 16 config mismatch: %+v", restarted.runtimeConfig)
+	}
+}

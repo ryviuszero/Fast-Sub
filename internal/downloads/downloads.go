@@ -14,10 +14,17 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const metadataSuffix = ".meta.json"
+const (
+	metadataSuffix            = ".meta.json"
+	defaultSegmentConnections = 8
+	defaultMinSegmentBytes    = int64(4 * 1024 * 1024)
+)
 
 // Backend downloads one URL to a target .part file.
 type Backend interface {
@@ -26,11 +33,13 @@ type Backend interface {
 
 // Request describes a resumable HTTP file download.
 type Request struct {
-	URL      string
-	PartPath string
-	Client   *http.Client
-	Label    string
-	Progress ProgressFunc
+	URL             string
+	PartPath        string
+	Client          *http.Client
+	Label           string
+	Progress        ProgressFunc
+	Connections     int
+	MinSegmentBytes int64
 }
 
 // ProgressFunc receives byte progress for one download.
@@ -43,6 +52,8 @@ type Result struct {
 	BytesWritten  int64  `json:"bytes_written"`
 	Resumed       bool   `json:"resumed"`
 	Restarted     bool   `json:"restarted"`
+	Segmented     bool   `json:"segmented,omitempty"`
+	Connections   int    `json:"connections,omitempty"`
 	StatusCode    int    `json:"status_code"`
 	ETag          string `json:"etag,omitempty"`
 	LastModified  string `json:"last_modified,omitempty"`
@@ -59,6 +70,13 @@ type metadata struct {
 	URL          string `json:"url"`
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"last_modified,omitempty"`
+}
+
+type segmentedProbe struct {
+	Total        int64
+	ETag         string
+	LastModified string
+	AcceptRanges string
 }
 
 // Download retrieves request.URL into request.PartPath, resuming when safe.
@@ -96,6 +114,26 @@ func (b HTTPBackend) Download(ctx context.Context, request Request) (Result, err
 		}
 		resumeFrom = 0
 		restarted = true
+	}
+
+	connections := request.Connections
+	if connections <= 0 {
+		connections = defaultSegmentConnections
+	}
+	minSegmentBytes := request.MinSegmentBytes
+	if minSegmentBytes <= 0 {
+		minSegmentBytes = defaultMinSegmentBytes
+	}
+	if resumeFrom == 0 && connections > 1 {
+		if probe, ok := probeSegmented(ctx, client, request.URL, minSegmentBytes); ok {
+			result, segErr, canFallback := downloadSegmented(ctx, client, request, probe, connections, restarted)
+			if segErr == nil {
+				return result, nil
+			}
+			if !canFallback || ctx.Err() != nil {
+				return Result{}, segErr
+			}
+		}
 	}
 
 	resp, err := doDownloadRequest(ctx, client, request.URL, resumeFrom)
@@ -176,6 +214,194 @@ func (b HTTPBackend) Download(ctx context.Context, request Request) (Result, err
 	}, nil
 }
 
+func probeSegmented(ctx context.Context, client *http.Client, rawURL string, minSegmentBytes int64) (segmentedProbe, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return segmentedProbe{}, false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return segmentedProbe{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return segmentedProbe{}, false
+	}
+	acceptRanges := resp.Header.Get("Accept-Ranges")
+	if !strings.Contains(strings.ToLower(acceptRanges), "bytes") {
+		return segmentedProbe{}, false
+	}
+	total := contentLength(resp.Header.Get("Content-Length"))
+	if total < minSegmentBytes || total <= 1 {
+		return segmentedProbe{}, false
+	}
+	return segmentedProbe{
+		Total:        total,
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+		AcceptRanges: acceptRanges,
+	}, true
+}
+
+func downloadSegmented(
+	ctx context.Context,
+	client *http.Client,
+	request Request,
+	probe segmentedProbe,
+	connections int,
+	restarted bool,
+) (Result, error, bool) {
+	if int64(connections) > probe.Total {
+		connections = int(probe.Total)
+	}
+	file, err := os.OpenFile(request.PartPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		return Result{}, fmt.Errorf("open part file: %w", err), true
+	}
+	if err := file.Truncate(probe.Total); err != nil {
+		_ = file.Close()
+		_ = removePartAndMeta(request.PartPath)
+		return Result{}, fmt.Errorf("allocate part file: %w", err), true
+	}
+	newMeta := metadata{
+		URL:          request.URL,
+		ETag:         probe.ETag,
+		LastModified: probe.LastModified,
+	}
+	_ = writeMetadata(request.PartPath, newMeta)
+
+	label := request.Label
+	if label == "" {
+		label = filepath.Base(request.PartPath)
+	}
+	emitProgress(request.Progress, label, 0, probe.Total)
+
+	segCtx, segCancel := context.WithCancel(ctx)
+	defer segCancel()
+
+	chunkSize := probe.Total / int64(connections)
+	remainder := probe.Total % int64(connections)
+
+	var wg sync.WaitGroup
+	var totalWritten atomic.Int64
+	var progressMu sync.Mutex
+	var errOnce sync.Once
+	var firstErr error
+	var fallback atomic.Bool
+
+	recordErr := func(err error, allowFallback bool) {
+		if allowFallback {
+			fallback.Store(true)
+		}
+		errOnce.Do(func() {
+			firstErr = err
+		})
+		segCancel()
+	}
+
+	var cursor int64
+	for i := 0; i < connections; i++ {
+		size := chunkSize
+		if int64(i) < remainder {
+			size++
+		}
+		start := cursor
+		end := start + size - 1
+		cursor += size
+
+		wg.Add(1)
+		go func(start, end, expected int64) {
+			defer wg.Done()
+			req, reqErr := http.NewRequestWithContext(segCtx, http.MethodGet, request.URL, nil)
+			if reqErr != nil {
+				recordErr(fmt.Errorf("invalid download URL: %s", RedactURL(request.URL)), false)
+				return
+			}
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+			resp, doErr := client.Do(req)
+			if doErr != nil {
+				recordErr(fmt.Errorf("download %s failed: request failed", RedactURL(request.URL)), false)
+				return
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode == http.StatusOK {
+				recordErr(fmt.Errorf("download %s returned HTTP 200 without range partial content", RedactURL(request.URL)), true)
+				return
+			}
+			if resp.StatusCode != http.StatusPartialContent {
+				recordErr(fmt.Errorf("download %s returned HTTP %d", RedactURL(request.URL), resp.StatusCode), false)
+				return
+			}
+
+			var segmentWritten int64
+			offset := start
+			buf := make([]byte, 64*1024)
+			for {
+				nr, readErr := resp.Body.Read(buf)
+				if nr > 0 {
+					if segmentWritten+int64(nr) > expected {
+						recordErr(fmt.Errorf("segment %d-%d exceeded expected size", start, end), false)
+						return
+					}
+					nw, writeErr := file.WriteAt(buf[:nr], offset)
+					if nw > 0 {
+						offset += int64(nw)
+						segmentWritten += int64(nw)
+						done := totalWritten.Add(int64(nw))
+						progressMu.Lock()
+						emitProgress(request.Progress, label, done, probe.Total)
+						progressMu.Unlock()
+					}
+					if writeErr != nil {
+						recordErr(fmt.Errorf("write part file: %w", writeErr), false)
+						return
+					}
+					if nw != nr {
+						recordErr(io.ErrShortWrite, false)
+						return
+					}
+				}
+				if readErr == io.EOF {
+					break
+				}
+				if readErr != nil {
+					recordErr(fmt.Errorf("write part file: %w", readErr), false)
+					return
+				}
+			}
+			if segmentWritten != expected {
+				recordErr(fmt.Errorf("segment %d-%d incomplete: wrote %d of %d bytes", start, end, segmentWritten, expected), false)
+			}
+		}(start, end, size)
+	}
+
+	wg.Wait()
+	closeErr := file.Close()
+	if firstErr != nil {
+		_ = removePartAndMeta(request.PartPath)
+		return Result{}, firstErr, fallback.Load()
+	}
+	if closeErr != nil {
+		_ = removePartAndMeta(request.PartPath)
+		return Result{}, fmt.Errorf("close part file: %w", closeErr), false
+	}
+
+	return Result{
+		URL:           RedactURL(request.URL),
+		Path:          request.PartPath,
+		BytesWritten:  probe.Total,
+		Restarted:     restarted,
+		Segmented:     true,
+		Connections:   connections,
+		StatusCode:    http.StatusPartialContent,
+		ETag:          probe.ETag,
+		LastModified:  probe.LastModified,
+		AcceptRanges:  probe.AcceptRanges,
+		ContentLength: probe.Total,
+	}, nil, false
+}
+
 func doDownloadRequest(ctx context.Context, client *http.Client, rawURL string, resumeFrom int64) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -200,7 +426,8 @@ func defaultHTTPClient() *http.Client {
 				KeepAlive: 30 * time.Second,
 			}).DialContext,
 			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          10,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   30 * time.Second,
 			ResponseHeaderTimeout: 60 * time.Second,

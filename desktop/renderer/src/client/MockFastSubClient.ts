@@ -13,6 +13,7 @@ import type {
   JobSummary,
   LocalDataCleanupResult,
   LocalDataCleanupTarget,
+  LocalWeightScanResult,
   MockScenario,
   ModelStatus,
   ProviderStatus,
@@ -400,6 +401,10 @@ export class MockFastSubClient implements FastSubClient {
       }
     }
     return clone(next);
+  }
+
+  async scanLocalWeights(_apply = true): Promise<LocalWeightScanResult> {
+    return { scannedRoots: [], matches: [], reusedCount: 0, savedBytes: 0 };
   }
 
   async listProviders(): Promise<ProviderStatus[]> {

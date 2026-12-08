@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	appconfig "fast-sub/internal/config"
@@ -47,7 +48,7 @@ func (r DefaultRunner) runOpenAI(
 		apiKey = r.env(apiKeyEnv)
 	}
 	baseURL := stringDefault(stringOption(req, "base_url"), openAIProviderConfig(loaded, "api-openai-transcription").BaseURL)
-	format := apiUploadFormat(req)
+	format := apiUploadFormat(req, loaded)
 	output := outputPath(req)
 	if appErr := validateOutput(output, boolOption(req, "overwrite")); appErr != nil {
 		return Result{}, appErr
@@ -134,8 +135,11 @@ func openAIProviderConfig(loaded appconfig.AppConfig, providerID string) appconf
 	return appconfig.OpenAIProviderConfig{}
 }
 
-func apiUploadFormat(req CreateRequest) ffmpeg.APIUploadFormat {
+func apiUploadFormat(req CreateRequest, loaded appconfig.AppConfig) ffmpeg.APIUploadFormat {
 	value := stringOption(req, "api_upload_format")
+	if value == "" {
+		value = strings.TrimSpace(openAIProviderConfig(loaded, "api-openai-transcription").APIUploadFormat)
+	}
 	if value == "" || value == "auto" {
 		return ffmpeg.APIUploadM4A
 	}

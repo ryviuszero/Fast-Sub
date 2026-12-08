@@ -241,6 +241,16 @@ func finishTranscribe(input finishTranscribeInput) (Result, *fserrors.AppError) 
 	emit := input.emit
 	emitProgress(emit, "rendering", intDefault(intOption(req, "_render_percent"), 85))
 	refined := subtitle.RefineSegments(input.segments, subtitle.RefineOptions{Lang: input.language})
+	if stringOption(req, "context_polish_mode") != "off" {
+		var contextReport subtitle.ContextReport
+		refined, contextReport = subtitle.ApplyContextRules(refined, subtitle.DefaultContextOptions(input.language))
+		if leadMs := intOption(req, "start_micro_lead_ms"); leadMs > 0 {
+			refined, _ = subtitle.ApplyStartMicroLead(refined, float64(leadMs)/1000.0)
+		}
+		if len(contextReport.Warnings) > 0 {
+			result.Warnings = append(result.Warnings, contextReport.Warnings...)
+		}
+	}
 	srt, err := subtitle.RenderSRT(refined)
 	if err != nil {
 		return Result{}, fserrors.New(fserrors.CodeWorkerProtocol, "rendering", err.Error(), "Check provider segment timestamps and text.", nil)

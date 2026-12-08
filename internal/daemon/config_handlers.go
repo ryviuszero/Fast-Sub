@@ -26,6 +26,9 @@ type configView struct {
 	KeepTemp                    bool           `json:"keep_temp"`
 	FolderScanIncludeSubfolders bool           `json:"folder_scan_include_subfolders"`
 	FolderScanMaxFiles          int            `json:"folder_scan_max_files"`
+	DubbingMode                 string         `json:"dubbing_mode"`
+	ContextPolishMode           string         `json:"context_polish_mode"`
+	ContextPolishPreset         string         `json:"context_polish_preset"`
 	OpenAICompatible            map[string]any `json:"openai_compatible"`
 	APIProviders                map[string]any `json:"api_providers"`
 }
@@ -129,6 +132,9 @@ func (s *Server) defaultConfigView() configView {
 		KeepTemp:                    false,
 		FolderScanIncludeSubfolders: false,
 		FolderScanMaxFiles:          100,
+		DubbingMode:                 "subtitle_only",
+		ContextPolishMode:           "local_rules",
+		ContextPolishPreset:         "natural",
 		OpenAICompatible:            openai,
 		APIProviders:                apiProviders,
 	}
@@ -240,6 +246,45 @@ func validateConfigPatch(patch map[string]any) *fserrors.AppError {
 			})
 		}
 	}
+	if _, exists := patch["dubbing_mode"]; exists {
+		value, ok := patch["dubbing_mode"].(string)
+		if !ok {
+			value = ""
+		}
+		switch value {
+		case "subtitle_only", "voice_over", "full_dub":
+		default:
+			return fserrors.New("invalid_config", "config", "configuration patch is invalid.", "Review the highlighted settings and try again.", map[string]any{
+				"fields": []map[string]string{{"path": "dubbing_mode", "code": "unsupported_value", "message": "dubbing_mode must be one of subtitle_only, voice_over, full_dub."}},
+			})
+		}
+	}
+	if _, exists := patch["context_polish_mode"]; exists {
+		value, ok := patch["context_polish_mode"].(string)
+		if !ok {
+			value = ""
+		}
+		switch value {
+		case "off", "local_rules", "local_ollama", "api_byok":
+		default:
+			return fserrors.New("invalid_config", "config", "configuration patch is invalid.", "Review the highlighted settings and try again.", map[string]any{
+				"fields": []map[string]string{{"path": "context_polish_mode", "code": "unsupported_value", "message": "context_polish_mode must be one of off, local_rules, local_ollama, api_byok."}},
+			})
+		}
+	}
+	if _, exists := patch["context_polish_preset"]; exists {
+		value, ok := patch["context_polish_preset"].(string)
+		if !ok {
+			value = ""
+		}
+		switch value {
+		case "natural", "anime", "dub_compact":
+		default:
+			return fserrors.New("invalid_config", "config", "configuration patch is invalid.", "Review the highlighted settings and try again.", map[string]any{
+				"fields": []map[string]string{{"path": "context_polish_preset", "code": "unsupported_value", "message": "context_polish_preset must be one of natural, anime, dub_compact."}},
+			})
+		}
+	}
 	return nil
 }
 
@@ -309,6 +354,18 @@ func mergeConfigView(view configView, patch map[string]any) configView {
 		case "folder_scan_max_files":
 			if typed, ok := value.(float64); ok {
 				view.FolderScanMaxFiles = int(typed)
+			}
+		case "dubbing_mode":
+			if typed, ok := value.(string); ok {
+				view.DubbingMode = typed
+			}
+		case "context_polish_mode":
+			if typed, ok := value.(string); ok {
+				view.ContextPolishMode = typed
+			}
+		case "context_polish_preset":
+			if typed, ok := value.(string); ok {
+				view.ContextPolishPreset = typed
 			}
 		case "openai_compatible":
 			if typed, ok := value.(map[string]any); ok {
@@ -421,6 +478,15 @@ func applyLoadedUIConfig(view configView, cfg appconfig.UIConfig) configView {
 	if cfg.FolderScanMaxFiles > 0 {
 		view.FolderScanMaxFiles = cfg.FolderScanMaxFiles
 	}
+	if cfg.DubbingMode != "" {
+		view.DubbingMode = cfg.DubbingMode
+	}
+	if cfg.ContextPolishMode != "" {
+		view.ContextPolishMode = cfg.ContextPolishMode
+	}
+	if cfg.ContextPolishPreset != "" {
+		view.ContextPolishPreset = cfg.ContextPolishPreset
+	}
 	return view
 }
 
@@ -442,6 +508,9 @@ func uiConfigFromView(view configView) appconfig.UIConfig {
 		KeepTemp:                    boolPtr(view.KeepTemp),
 		FolderScanIncludeSubfolders: boolPtr(view.FolderScanIncludeSubfolders),
 		FolderScanMaxFiles:          view.FolderScanMaxFiles,
+		DubbingMode:                 view.DubbingMode,
+		ContextPolishMode:           view.ContextPolishMode,
+		ContextPolishPreset:         view.ContextPolishPreset,
 	}
 }
 

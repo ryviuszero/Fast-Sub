@@ -50,6 +50,8 @@ func (r DefaultRunner) runWhisperCPP(
 		ModelPath:        modelPath,
 		JobDir:           jobDir,
 		Language:         language(req),
+		Device:           stringDefault(stringOption(req, "device"), "auto"),
+		Threads:          intOption(req, "threads"),
 		ManagedBinaryDir: filepath.Join(models.DefaultStore().Root, "whisper-cpp"),
 	})
 	if appErr != nil {

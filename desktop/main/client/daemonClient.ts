@@ -8,6 +8,7 @@ import type {
   JobLogEntry,
   JobResult,
   JobSummary,
+  LocalWeightScanResult,
   ModelStatus,
   ProviderStatus,
   FFmpegPackageManager,
@@ -316,10 +317,11 @@ export class MainDaemonFastSubClient {
     if (ffmpeg.installedNow) {
       this.pendingNativeDependencyRepair = true;
     }
-    const [initialHealth, models, jobs] = await Promise.all([
+    const [initialHealth, models, jobs, system] = await Promise.all([
       this.health(),
       this.listModels().catch(() => [] as ModelStatus[]),
-      this.pendingNativeDependencyRepair ? this.listJobs().catch(() => [] as JobSummary[]) : Promise.resolve([] as JobSummary[])
+      this.pendingNativeDependencyRepair ? this.listJobs().catch(() => [] as JobSummary[]) : Promise.resolve([] as JobSummary[]),
+      this.request("/v1/system").catch(() => null)
     ]);
     let health = initialHealth;
     if (this.pendingNativeDependencyRepair && !hasActiveJobs(jobs)) {
@@ -329,6 +331,7 @@ export class MainDaemonFastSubClient {
       this.pendingNativeDependencyRepair = false;
       health = await this.health();
     }
+    const sys = record(system);
     const asrReady = models.some((model) => model.kind === "asr" && model.state === "ready");
     const translationReady = models.some((model) => model.kind === "translation" && model.state === "ready");
     const warnings = [
@@ -341,6 +344,8 @@ export class MainDaemonFastSubClient {
       arch: process.arch,
       memory: "由本地服务检查",
       disk: "由本地服务检查",
+      gpuSummary: str(sys.gpu_summary, "") || undefined,
+      modelStorePath: str(sys.model_store_dir, "") || undefined,
       localTranscriptionReady: asrReady,
       localTranslationReady: translationReady,
       ffmpegReady: ffmpeg.available,
@@ -475,6 +480,32 @@ export class MainDaemonFastSubClient {
   async removeModel(modelId: string): Promise<ModelStatus> {
     const result = record(await this.request(`/v1/models/${encodeURIComponent(modelId)}`, { method: "DELETE" }));
     return mapModel(result);
+  }
+
+  async scanLocalWeights(apply = true): Promise<LocalWeightScanResult> {
+    const res = record(await this.request("/v1/models/scan", {
+      method: "POST",
+      body: { apply }
+    }));
+    const matchesRaw = Array.isArray(res.matches) ? res.matches : [];
+    return {
+      scannedRoots: stringArray(res.scanned_roots),
+      matches: matchesRaw.map((entry) => {
+        const item = record(entry);
+        return {
+          modelId: str(item.model_id, ""),
+          modelName: str(item.model_name, ""),
+          sourcePath: str(item.source_path, ""),
+          targetPath: str(item.target_path, ""),
+          sizeBytes: num(item.size_bytes, 0),
+          sha256: str(item.sha256, ""),
+          linked: bool(item.linked, false),
+          mode: str(item.mode, "matched")
+        };
+      }),
+      reusedCount: num(res.reused_count, 0),
+      savedBytes: num(res.saved_bytes, 0)
+    };
   }
 
   async listProviders(): Promise<ProviderStatus[]> {
@@ -817,6 +848,9 @@ function mapConfig(value: unknown): ConfigViewModel {
     wordTimestamps: bool(item.word_timestamps, false),
     folderScanIncludeSubfolders: bool(item.folder_scan_include_subfolders, false),
     folderScanMaxFiles: num(item.folder_scan_max_files, 100),
+    dubbingMode: normalizeDubbingMode(str(item.dubbing_mode, "subtitle_only")),
+    contextPolishMode: normalizeContextPolishMode(str(item.context_polish_mode, "local_rules")),
+    contextPolishPreset: normalizeContextPolishPreset(str(item.context_polish_preset, "natural")),
     apiKeyAlias: normalizeOpenAIKeyAlias(str(openai.api_key_alias, ""), "api-openai-transcription"),
     openAIBaseUrl: str(openai.base_url, "https://api.openai.com/v1"),
     openAIModel: str(openai.model, ""),
@@ -875,6 +909,9 @@ function configPatch(patch: Partial<ConfigViewModel>): Record<string, unknown> {
   if (patch.wordTimestamps !== undefined) out.word_timestamps = patch.wordTimestamps;
   if (patch.folderScanIncludeSubfolders !== undefined) out.folder_scan_include_subfolders = patch.folderScanIncludeSubfolders;
   if (patch.folderScanMaxFiles !== undefined) out.folder_scan_max_files = patch.folderScanMaxFiles;
+  if (patch.dubbingMode !== undefined) out.dubbing_mode = patch.dubbingMode;
+  if (patch.contextPolishMode !== undefined) out.context_polish_mode = patch.contextPolishMode;
+  if (patch.contextPolishPreset !== undefined) out.context_polish_preset = patch.contextPolishPreset;
   if (patch.openAIBaseUrl !== undefined || patch.openAIModel !== undefined || patch.openAIUploadFormat !== undefined || patch.apiKeyAlias !== undefined || patch.apiKeyStatus !== undefined) {
     out.openai_compatible = {
       base_url: patch.openAIBaseUrl,
@@ -900,6 +937,18 @@ function normalizeDevice(value: string): ConfigViewModel["device"] {
   if (value === "cuda" || value === "gpu") return "gpu";
   if (value === "cpu") return "cpu";
   return "auto";
+}
+
+function normalizeDubbingMode(value: string): NonNullable<ConfigViewModel["dubbingMode"]> {
+  return value === "voice_over" || value === "full_dub" ? value : "subtitle_only";
+}
+
+function normalizeContextPolishMode(value: string): NonNullable<ConfigViewModel["contextPolishMode"]> {
+  return value === "off" || value === "local_ollama" || value === "api_byok" ? value : "local_rules";
+}
+
+function normalizeContextPolishPreset(value: string): NonNullable<ConfigViewModel["contextPolishPreset"]> {
+  return value === "anime" || value === "dub_compact" ? value : "natural";
 }
 
 function mapModel(value: unknown): ModelStatus {

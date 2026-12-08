@@ -118,7 +118,9 @@ func (s *Server) Wait() {
 func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/health", s.handleHealth)
 	s.mux.HandleFunc("/v1/version", s.handleVersion)
+	s.mux.HandleFunc("/v1/system", s.auth(s.handleSystem))
 	s.mux.HandleFunc("/v1/models", s.auth(s.handleModels))
+	s.mux.HandleFunc("/v1/models/scan", s.auth(s.handleModelScan))
 	s.mux.HandleFunc("/v1/models/", s.auth(s.handleModel))
 	s.mux.HandleFunc("/v1/providers", s.auth(s.handleProviders))
 	s.mux.HandleFunc("/v1/secrets", s.auth(s.handleSecrets))

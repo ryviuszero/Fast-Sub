@@ -13,6 +13,7 @@ import type {
   JobSummary,
   LocalDataCleanupResult,
   LocalDataCleanupTarget,
+  LocalWeightScanResult,
   ModelStatus,
   ProviderStatus
 } from "../../../shared/contracts/types";
@@ -39,6 +40,7 @@ export interface FastSubClientBridge {
   createModelInstallJob(modelId: string): Promise<JobDetail>;
   verifyModel(modelId: string): Promise<ModelStatus>;
   removeModel(modelId: string): Promise<ModelStatus>;
+  scanLocalWeights?(apply?: boolean): Promise<LocalWeightScanResult>;
   listProviders(): Promise<ProviderStatus[]>;
   testProvider(providerId: string, mode: "static" | "live"): Promise<ProviderStatus>;
   createJob(request: CreateJobRequest): Promise<JobDetail>;
@@ -75,6 +77,11 @@ export class DaemonFastSubClient implements FastSubClient {
   createModelInstallJob(modelId: string): Promise<JobDetail> { return this.bridge.createModelInstallJob(modelId); }
   verifyModel(modelId: string): Promise<ModelStatus> { return this.bridge.verifyModel(modelId); }
   removeModel(modelId: string): Promise<ModelStatus> { return this.bridge.removeModel(modelId); }
+  scanLocalWeights(apply = true): Promise<LocalWeightScanResult> {
+    return this.bridge.scanLocalWeights
+      ? this.bridge.scanLocalWeights(apply)
+      : Promise.resolve({ scannedRoots: [], matches: [], reusedCount: 0, savedBytes: 0 });
+  }
   listProviders(): Promise<ProviderStatus[]> { return this.bridge.listProviders(); }
   testProvider(providerId: string, mode: "static" | "live"): Promise<ProviderStatus> { return this.bridge.testProvider(providerId, mode); }
   createJob(request: CreateJobRequest): Promise<JobDetail> { return this.bridge.createJob(request); }

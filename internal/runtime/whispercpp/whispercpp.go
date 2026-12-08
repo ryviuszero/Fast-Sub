@@ -33,6 +33,8 @@ type Options struct {
 	ModelPath         string
 	JobDir            string
 	Language          string
+	Device            string
+	Threads           int
 	Timeout           time.Duration
 	CapabilityTimeout time.Duration
 	TailLimit         int
@@ -57,6 +59,8 @@ type Capabilities struct {
 	SupportsOutputFile   bool
 	SupportsNoPrints     bool
 	SupportsLanguageAuto bool
+	SupportsNoGPU        bool
+	SupportsThreads      bool
 	Version              string
 }
 
@@ -214,6 +218,8 @@ func DetectCapabilities(ctx context.Context, binaryPath string, tailLimit int, t
 		SupportsOutputFile:   strings.Contains(text, "--output-file") || strings.Contains(text, "-of"),
 		SupportsNoPrints:     strings.Contains(text, "--no-prints") || strings.Contains(text, "-np"),
 		SupportsLanguageAuto: strings.Contains(text, "language") && strings.Contains(text, "auto"),
+		SupportsNoGPU:        strings.Contains(text, "--no-gpu") || strings.Contains(text, "-ng"),
+		SupportsThreads:      strings.Contains(text, "--threads") || strings.Contains(text, "-t"),
 		Version:              firstLine(version.Stdout),
 	}
 	return caps, nil
@@ -228,6 +234,12 @@ func buildArgs(caps Capabilities, opts Options, outputBase, format string) []str
 	}
 	if caps.SupportsNoPrints {
 		args = append(args, "-np")
+	}
+	if strings.EqualFold(opts.Device, "cpu") && caps.SupportsNoGPU {
+		args = append(args, "-ng")
+	}
+	if opts.Threads > 0 && caps.SupportsThreads {
+		args = append(args, "-t", strconv.Itoa(opts.Threads))
 	}
 	lang := opts.Language
 	if lang == "" {

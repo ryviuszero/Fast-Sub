@@ -2,14 +2,27 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 
 	fserrors "fast-sub/internal/errors"
+	"fast-sub/internal/hardware"
 	"fast-sub/internal/jobs"
 	"fast-sub/internal/models"
 	"fast-sub/internal/providers"
 )
+
+type systemResponse struct {
+	hardware.SystemInfo
+	ModelStoreDir string `json:"model_store_dir"`
+}
+
+type scanModelsRequest struct {
+	Roots []string `json:"roots,omitempty"`
+	Apply *bool    `json:"apply,omitempty"`
+}
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -27,6 +40,18 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"version": s.cfg.Version})
 }
 
+func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, unknownRoute())
+		return
+	}
+	info := hardware.DefaultDetector().Detect(r.Context())
+	writeOK(w, systemResponse{
+		SystemInfo:    info,
+		ModelStoreDir: models.DefaultStore().Root,
+	})
+}
+
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusNotFound, unknownRoute())
@@ -41,7 +66,41 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	writeOK(w, map[string]any{"models": models.DefaultStore().List(manifest)})
+	store := models.DefaultStore()
+	writeOK(w, map[string]any{
+		"models":          store.List(manifest),
+		"model_store_dir": store.Root,
+	})
+}
+
+func (s *Server) handleModelScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusNotFound, unknownRoute())
+		return
+	}
+	var req scanModelsRequest
+	if r.Body != nil {
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err := decoder.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, fserrors.New(fserrors.CodeInvalidInput, "models scan", "request body is invalid JSON.", "", nil))
+			return
+		}
+	}
+	manifest, err := models.LoadManifest("")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fserrors.New(fserrors.CodeInvalidInput, "models scan", err.Error(), "", nil))
+		return
+	}
+	apply := true
+	if req.Apply != nil {
+		apply = *req.Apply
+	}
+	res, err := models.DefaultStore().ScanLocalWeights(req.Roots, manifest, apply)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fserrors.New(fserrors.CodeInvalidInput, "models scan", err.Error(), "Check permissions for local model cache directories.", nil))
+		return
+	}
+	writeOK(w, res)
 }
 
 func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {

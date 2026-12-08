@@ -111,3 +111,42 @@ func TestSaveAndLoadIndependentOpenAIProviderConfigs(t *testing.T) {
 func boolRef(value bool) *bool {
 	return &value
 }
+
+func TestSaveAndLoadEscapesPathsAndPreservesAllProvidersAndV2Fields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fast-sub-go.toml")
+	cfg := AppConfig{
+		UI: UIConfig{
+			OutputDirectory:     `C:\Users\Alice\Videos "Sub"#1`,
+			DubbingMode:         "voice_over",
+			ContextPolishMode:   "api_byok",
+			ContextPolishPreset: "anime",
+		},
+		OpenAIProviders: map[string]OpenAIProviderConfig{
+			"api-openai-transcription": {Model: "whisper-1"},
+			"api-openai-chat":          {Model: "gpt-4o-mini"},
+			"custom-ollama-polish": {
+				Model:     "qwen3:8b",
+				APIKeyEnv: "OLLAMA_API_KEY",
+				BaseURL:   "http://127.0.0.1:11434/v1",
+			},
+		},
+	}
+
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.UI.OutputDirectory != `C:\Users\Alice\Videos "Sub"#1` {
+		t.Fatalf("output directory = %q", loaded.UI.OutputDirectory)
+	}
+	if loaded.UI.DubbingMode != "voice_over" || loaded.UI.ContextPolishMode != "api_byok" || loaded.UI.ContextPolishPreset != "anime" {
+		t.Fatalf("UI v2 fields = %#v", loaded.UI)
+	}
+	custom := loaded.OpenAIProviders["custom-ollama-polish"]
+	if custom.Model != "qwen3:8b" || custom.BaseURL != "http://127.0.0.1:11434/v1" || custom.APIKeyEnv != "OLLAMA_API_KEY" {
+		t.Fatalf("custom third provider lost on save: %#v", loaded.OpenAIProviders)
+	}
+}

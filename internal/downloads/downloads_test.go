@@ -1,12 +1,18 @@
 package downloads
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -317,3 +323,139 @@ func TestHTTPBackendRestartsOn416RangeNotSatisfiable(t *testing.T) {
 	}
 }
 
+func TestHTTPBackendSegmentedDownload(t *testing.T) {
+	payload := bytes.Repeat([]byte("fast-sub-segmented-chunk-0123456789!"), 2000) // ~72 KiB
+	var mu sync.Mutex
+	rangeHeaders := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"seg-v1"`)
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		rng := r.Header.Get("Range")
+		mu.Lock()
+		rangeHeaders = append(rangeHeaders, rng)
+		mu.Unlock()
+		if !strings.HasPrefix(rng, "bytes=") {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+			return
+		}
+		var start, end int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(rng, "bytes="), "%d-%d", &start, &end); err != nil {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if start < 0 || end >= len(payload) || end < start {
+			http.Error(w, "out of range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer server.Close()
+
+	part := filepath.Join(t.TempDir(), "model.bin.part")
+	result, err := (HTTPBackend{}).Download(context.Background(), Request{
+		URL:             server.URL,
+		PartPath:        part,
+		Connections:     4,
+		MinSegmentBytes: 8192,
+	})
+	if err != nil {
+		t.Fatalf("segmented download failed: %v", err)
+	}
+	if !result.Segmented || result.Connections != 4 || result.BytesWritten != int64(len(payload)) {
+		t.Fatalf("unexpected segmented result = %#v", result)
+	}
+	if len(rangeHeaders) < 4 {
+		t.Fatalf("expected >= 4 range requests, got %#v", rangeHeaders)
+	}
+	got, err := os.ReadFile(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSum := sha256.Sum256(payload)
+	gotSum := sha256.Sum256(got)
+	if !bytes.Equal(gotSum[:], wantSum[:]) {
+		t.Fatalf("sha256 mismatch: got %s, want %s", hex.EncodeToString(gotSum[:]), hex.EncodeToString(wantSum[:]))
+	}
+}
+
+func TestHTTPBackendSegmentedFallsBackWithoutAcceptRanges(t *testing.T) {
+	payload := bytes.Repeat([]byte("no-range-support-"), 1024)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Header.Get("Range") != "" {
+			t.Fatalf("unexpected Range header when Accept-Ranges absent: %q", r.Header.Get("Range"))
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	part := filepath.Join(t.TempDir(), "model.bin.part")
+	result, err := (HTTPBackend{}).Download(context.Background(), Request{
+		URL:             server.URL,
+		PartPath:        part,
+		Connections:     4,
+		MinSegmentBytes: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Segmented {
+		t.Fatalf("expected single-stream fallback, got %#v", result)
+	}
+	got, err := os.ReadFile(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch")
+	}
+}
+
+func TestHTTPBackendSegmentedAbortsCleanlyOnSegmentError(t *testing.T) {
+	payload := bytes.Repeat([]byte("err-seg-"), 2048)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
+			var start, end int
+			_, _ = fmt.Sscanf(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "%d-%d", &start, &end)
+			w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[start : end+1])
+			return
+		}
+		http.Error(w, "segment failure", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	part := filepath.Join(t.TempDir(), "model.bin.part")
+	_, err := (HTTPBackend{}).Download(context.Background(), Request{
+		URL:             server.URL,
+		PartPath:        part,
+		Connections:     4,
+		MinSegmentBytes: 4096,
+	})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("expected HTTP 500 segment error, got %v", err)
+	}
+	if _, statErr := os.Stat(part); !os.IsNotExist(statErr) {
+		t.Fatalf("expected failed sparse part file removed, stat err = %v", statErr)
+	}
+}

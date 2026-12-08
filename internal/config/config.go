@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -44,6 +45,9 @@ type UIConfig struct {
 	KeepTemp                    *bool
 	FolderScanIncludeSubfolders *bool
 	FolderScanMaxFiles          int
+	DubbingMode                 string
+	ContextPolishMode           string
+	ContextPolishPreset         string
 }
 
 // ResolvePath applies the Go config lookup order.
@@ -112,13 +116,16 @@ func Save(path string, cfg AppConfig) error {
 	if len(cfg.OpenAIProviders) == 0 {
 		writeOpenAIConfig(&out, cfg.OpenAI)
 	} else {
-		if providerCfg, ok := cfg.OpenAIProviders["api-openai-transcription"]; ok {
-			writeOpenAIProviderConfig(&out, "api-openai-transcription", providerCfg)
-		} else {
+		if _, hasDefault := cfg.OpenAIProviders["api-openai-transcription"]; !hasDefault {
 			writeOpenAIConfig(&out, cfg.OpenAI)
 		}
-		if providerCfg, ok := cfg.OpenAIProviders["api-openai-chat"]; ok {
-			writeOpenAIProviderConfig(&out, "api-openai-chat", providerCfg)
+		providerIDs := make([]string, 0, len(cfg.OpenAIProviders))
+		for providerID := range cfg.OpenAIProviders {
+			providerIDs = append(providerIDs, providerID)
+		}
+		sort.Strings(providerIDs)
+		for _, providerID := range providerIDs {
+			writeOpenAIProviderConfig(&out, providerID, cfg.OpenAIProviders[providerID])
 		}
 	}
 	file, err := os.CreateTemp(dir, ".fast-sub-go-*.toml")
@@ -287,6 +294,12 @@ func applyUIKey(cfg *UIConfig, lineNo int, key, value string) error {
 			return fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		cfg.FolderScanMaxFiles = parsedInt
+	case "dubbing_mode":
+		cfg.DubbingMode = value
+	case "context_polish_mode":
+		cfg.ContextPolishMode = value
+	case "context_polish_preset":
+		cfg.ContextPolishPreset = value
 	default:
 		return fmt.Errorf("line %d: unsupported UI config key %q", lineNo, key)
 	}
@@ -322,6 +335,12 @@ func openAISectionID(section string) (string, bool) {
 	case "providers.api-openai-chat", "api-openai-chat":
 		return "api-openai-chat", true
 	default:
+		if strings.HasPrefix(section, "providers.") {
+			id := strings.TrimSpace(strings.TrimPrefix(section, "providers."))
+			if id != "" {
+				return id, true
+			}
+		}
 		return "", false
 	}
 }
@@ -357,6 +376,9 @@ func writeUIConfig(out *strings.Builder, cfg UIConfig) {
 		out.WriteString("folder_scan_max_files = ")
 		out.WriteString(fmt.Sprintf("%d\n", cfg.FolderScanMaxFiles))
 	}
+	writeStringValue(out, "dubbing_mode", cfg.DubbingMode)
+	writeStringValue(out, "context_polish_mode", cfg.ContextPolishMode)
+	writeStringValue(out, "context_polish_preset", cfg.ContextPolishPreset)
 	out.WriteByte('\n')
 }
 
@@ -403,12 +425,21 @@ func writeBoolValue(out *strings.Builder, key string, value *bool) {
 }
 
 func quoteConfigString(value string) string {
-	return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"`
+	return strconv.Quote(value)
 }
 
 func stripComment(line string) string {
 	inQuote := false
+	escaped := false
 	for i, r := range line {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '\\' && inQuote {
+			escaped = true
+			continue
+		}
 		switch r {
 		case '"':
 			inQuote = !inQuote
@@ -425,11 +456,15 @@ func parseConfigValue(value string) (string, error) {
 	if value == "" {
 		return "", nil
 	}
-	if strings.HasPrefix(value, "\"") {
-		if !strings.HasSuffix(value, "\"") || len(value) == 1 {
+	if strings.HasPrefix(value, `"`) {
+		if !strings.HasSuffix(value, `"`) || len(value) == 1 {
 			return "", fmt.Errorf("unterminated quoted string")
 		}
-		return strings.ReplaceAll(value[1:len(value)-1], `\"`, `"`), nil
+		unquoted, err := strconv.Unquote(value)
+		if err != nil {
+			return "", fmt.Errorf("invalid quoted string: %w", err)
+		}
+		return unquoted, nil
 	}
 	if strings.ContainsAny(value, " \t") {
 		return "", fmt.Errorf("unquoted values must not contain whitespace")

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import type { ConfigViewModel, LocalDataCleanupTarget, ModelStatus, ProviderState, ProviderStatus } from "../../../../shared/contracts/types";
+import type { ConfigViewModel, LocalDataCleanupTarget, LocalWeightScanResult, ModelStatus, ProviderState, ProviderStatus } from "../../../../shared/contracts/types";
 import { redactSecretText } from "../../../../shared/privacy/redaction";
 import type { RenderProps, Screen, UiFontStyle, UiLanguage } from "../types";
 import { Chip, Chrome, KV, Segment, SettingRow, Toggle } from "../components";
 import { useRuntimeText, useT } from "../i18n";
 import { capabilityPacks, summarizePackState } from "../packs";
+import { outputTypeNeedsTranslation, providerCanRun, providerDisplayName, providerNameFromId } from "../providerHelpers";
 import packageJson from "../../../../package.json";
 
 export function SettingsPage(props: RenderProps & { tab: "general" | "models" | "api" | "providers" | "diagnostics" | "benchmark" }) {
@@ -175,26 +176,17 @@ function ProviderDropdown({ label, providers, value, onChange }: { label: string
   );
 }
 
-function outputTypeNeedsTranslation(outputType: ConfigViewModel["outputType"]): boolean {
-  return outputType === "translated_srt" || outputType === "bilingual_srt";
-}
-
 function translationOutputReady(config: ConfigViewModel, providers: ProviderStatus[], translationReady: boolean): boolean {
   const provider = providers.find((item) => item.id === config.translationProvider);
   return translationReady && Boolean(provider && providerCanRun(provider));
 }
 
-function providerCanRun(provider: ProviderStatus): boolean {
-  if (!provider.enabled || provider.state !== "available") {
-    return false;
-  }
-  return provider.kind !== "api" || provider.checkMode === "live";
-}
-
-export function SettingsModels({ environment, models, modelInstallJobs, installModel, removeModel, config, updateConfig }: RenderProps) {
+export function SettingsModels({ environment, models, modelInstallJobs, installModel, removeModel, scanLocalWeights, config, updateConfig }: RenderProps) {
   const t = useT();
   const [viewFilter, setViewFilter] = useState(0);
   const [scanDone, setScanDone] = useState(false);
+  const [scanResult, setScanResult] = useState<LocalWeightScanResult | null>(null);
+  const [scanningWeights, setScanningWeights] = useState(false);
   const asrModels = models.filter((model) => model.kind === "asr");
   const translationModels = models.filter((model) => model.kind === "translation");
   const dubbingAndSeparationModels = models.filter((model) => model.kind === "separation" || model.kind === "dubbing");
@@ -203,9 +195,25 @@ export function SettingsModels({ environment, models, modelInstallJobs, installM
       void installModel(id);
     }
   };
+  const runWeightScan = async () => {
+    setScanDone(true);
+    if (!scanLocalWeights) {
+      return;
+    }
+    setScanningWeights(true);
+    try {
+      const result = await scanLocalWeights();
+      if (result) {
+        setScanResult(result);
+      }
+    } finally {
+      setScanningWeights(false);
+    }
+  };
+  const modelStorePath = environment?.modelStorePath ?? "~/.local/share/fast-sub/models";
   return (
     <div className="settings-list">
-      <div className="between"><h2>{t("Model management")}</h2><span className="caption">{t("Storage path")}: ~/.fastsub/models</span></div>
+      <div className="between"><h2>{t("Model management")}</h2><span className="caption">{t("Storage path")}: {modelStorePath}</span></div>
       <p className="caption">{t("Models page description")}</p>
       <section className="panel paper-muted col gap-8">
         <div className="between wrap gap-8">
@@ -213,11 +221,19 @@ export function SettingsModels({ environment, models, modelInstallJobs, installM
             <strong>{t("Hardware fit header", { gpu: environment?.gpuSummary ?? "CPU / Auto" })}</strong>
             <span className="caption">{t("Segmented mirror hint")}</span>
           </div>
-          <button className="btn sm ghost" onClick={() => setScanDone((current) => !current)} type="button">
+          <button className="btn sm ghost" disabled={scanningWeights} onClick={() => void runWeightScan()} type="button">
             {t("Scan local weights reuse")}
           </button>
         </div>
         {scanDone && <p className="caption no-margin">{t("Local weights scan result")}</p>}
+        {scanResult && scanResult.reusedCount > 0 && (
+          <p className="caption no-margin">
+            {t("Local weights reused summary", {
+              count: String(scanResult.reusedCount),
+              mb: String(Math.max(1, Math.round(scanResult.savedBytes / (1024 * 1024))))
+            })}
+          </p>
+        )}
       </section>
       <div className="between wrap gap-8">
         <span className="caption">{t("Model view label")}</span>
@@ -429,23 +445,6 @@ function formatProviders(values: string[] | undefined, t: (key: string) => strin
     return t("Compatible Provider");
   }
   return values.map((value) => providerNameFromId(value, t)).join(" / ");
-}
-
-function providerNameFromId(id: string, t: (key: string) => string): string {
-  const labels: Record<string, string> = {
-    "local-faster-whisper": "Local Faster Whisper",
-    "local-whisper-cpp": "Local whisper.cpp",
-    "api-openai-transcription": "OpenAI Transcription API",
-    "local-nllb-ct2": "Local NLLB Translation",
-    "web-bing": "Bing Web Translation",
-    "web-google": "Google Web Translation",
-    "api-openai-chat": "OpenAI-compatible Translation API"
-  };
-  return t(labels[id] ?? id);
-}
-
-function providerDisplayName(provider: ProviderStatus, t: (key: string) => string): string {
-  return providerNameFromId(provider.id, t);
 }
 
 function providerPrivacyNote(provider: ProviderStatus, t: (key: string) => string): string {

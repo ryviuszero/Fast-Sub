@@ -5,6 +5,7 @@ import { defaultConfig, mockPaths } from "../client/mockFixtures";
 import { AppMenu, DebugPanel, NativeDependencyDialog, RemoteConfirmDialog } from "./components";
 import { createClient, filterSupportedMediaPaths, makeFile, makeFilesFromList } from "./fixtures";
 import { I18nProvider, useT } from "./i18n";
+import { outputTypeNeedsTranslation, providerCanRun } from "./providerHelpers";
 import { renderScreen } from "./renderScreen";
 import type { MediaFile, QueueFilter, Screen, UiFontStyle, UiLanguage } from "./types";
 
@@ -1115,6 +1116,16 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
             setModels((current) => current.map((model) => model.id === id ? removed : model));
             await loadBaseData();
           },
+          scanLocalWeights: async () => {
+            if (!client.scanLocalWeights) {
+              return null;
+            }
+            const result = await client.scanLocalWeights(true);
+            if (result.reusedCount > 0) {
+              await loadBaseData();
+            }
+            return result;
+          },
           repairDaemon: async () => {
             setEnvironment(await client.repairDaemon());
             setScreen("setup-check");
@@ -1338,10 +1349,6 @@ function effectiveOutputDirectory(inputPaths: string[], config: ConfigViewModel,
   return source ?? selectedOutputDirectory;
 }
 
-function outputTypeNeedsTranslation(outputType: ConfigViewModel["outputType"]): boolean {
-  return outputType === "translated_srt" || outputType === "bilingual_srt";
-}
-
 function translationModelForRequest(config: ConfigViewModel): string {
   if (config.translationProvider === "local-nllb-ct2") {
     return config.translationModel;
@@ -1493,13 +1500,6 @@ function translationProviderReady(config: ConfigViewModel, providers: ProviderSt
 function translationProviderRunnable(config: ConfigViewModel, providers: ProviderStatus[]): boolean {
   const provider = providers.find((item) => item.id === config.translationProvider && item.capability === "translation");
   return Boolean(provider && providerCanRun(provider));
-}
-
-function providerCanRun(provider: ProviderStatus): boolean {
-  if (!provider.enabled || provider.state !== "available") {
-    return false;
-  }
-  return provider.kind !== "api" || provider.checkMode === "live";
 }
 
 function sourceDirectory(path: string): string | null {

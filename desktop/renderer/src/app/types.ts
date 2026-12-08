@@ -1,4 +1,4 @@
-import type { ConfigViewModel, EnvironmentStatus, FFmpegPackageManager, JobDetail, JobLogEntry, JobSummary, LocalDataCleanupTarget, ModelStatus, ProviderStatus } from "../../../shared/contracts/types";
+import type { ConfigViewModel, EnvironmentStatus, FFmpegPackageManager, JobDetail, JobLogEntry, JobSummary, LocalDataCleanupTarget, LocalWeightScanResult, ModelStatus, ProviderStatus } from "../../../shared/contracts/types";
 
 export type Screen =
   | "setup-check"
@@ -76,6 +76,7 @@ export type RenderProps = {
   cleanupLocalData: (target: LocalDataCleanupTarget) => Promise<void>;
   installModel: (id: string) => Promise<void>;
   removeModel: (id: string) => Promise<void>;
+  scanLocalWeights?: () => Promise<LocalWeightScanResult | null>;
   repairDaemon: () => Promise<void>;
   checkNativeDependencies: () => Promise<void>;
   installFFmpeg: () => Promise<void>;
