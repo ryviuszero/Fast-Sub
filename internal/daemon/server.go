@@ -125,6 +125,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/providers", s.auth(s.handleProviders))
 	s.mux.HandleFunc("/v1/secrets", s.auth(s.handleSecrets))
 	s.mux.HandleFunc("/v1/config", s.auth(s.handleConfig))
+	s.mux.HandleFunc("/v1/subtitles/read", s.auth(s.handleSubtitleRead))
+	s.mux.HandleFunc("/v1/subtitles/write", s.auth(s.handleSubtitleWrite))
+	s.mux.HandleFunc("/v1/subtitles/polish", s.auth(s.handleSubtitlePolish))
 	s.mux.HandleFunc("/v1/jobs", s.auth(s.handleJobs))
 	s.mux.HandleFunc("/v1/jobs/", s.auth(s.handleJob))
 }

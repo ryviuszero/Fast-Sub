@@ -42,6 +42,8 @@ func (r DefaultRunner) RunJob(ctx context.Context, job Job, req CreateRequest, e
 		return r.runTranslateSRT(ctx, req, emit)
 	case "burn_in":
 		return r.runBurnIn(ctx, req, emit)
+	case "remux":
+		return r.runRemux(ctx, req, emit)
 	default:
 		return Result{}, fserrors.New(fserrors.CodeInvalidInput, "create_job", "unsupported job type: "+req.Type, "", nil)
 	}
@@ -230,6 +232,61 @@ func (r DefaultRunner) runBurnIn(ctx context.Context, req CreateRequest, emit fu
 		Provider:   req.Provider,
 		Model:      req.Model,
 		ElapsedSec: burned.ElapsedSec,
+		Warnings:   []string{},
+	}, nil
+}
+
+func (r DefaultRunner) runRemux(ctx context.Context, req CreateRequest, emit func(Update)) (Result, *fserrors.AppError) {
+	inputVideo := strings.TrimSpace(req.InputPath)
+	subtitlePath := strings.TrimSpace(req.SubtitlePath)
+	dubAudioPath := strings.TrimSpace(stringOption(req, "dub_audio_path"))
+	if inputVideo == "" {
+		return Result{}, fserrors.New(fserrors.CodeInvalidInput, "remuxing", "input_path is required.", "Choose a source video file.", nil)
+	}
+	if subtitlePath == "" && dubAudioPath == "" {
+		return Result{}, fserrors.New(fserrors.CodeInvalidInput, "remuxing", "at least one subtitle_path or dub_audio_path is required.", "Provide a subtitle file or dubbed audio track.", nil)
+	}
+
+	rawFormat := strings.TrimSpace(req.OutputFormat)
+	if rawFormat == "" {
+		rawFormat = strings.TrimPrefix(filepath.Ext(strings.TrimSpace(req.OutputPath)), ".")
+	}
+	format, fmtErr := ffmpeg.NormalizeRemuxFormat(rawFormat)
+	if fmtErr != nil {
+		return Result{}, fserrors.New(fserrors.CodeInvalidInput, "remuxing", fmtErr.Error(), "Choose mkv or mp4 export format.", nil)
+	}
+
+	output := strings.TrimSpace(req.OutputPath)
+	if output == "" {
+		output = strings.TrimSuffix(inputVideo, filepath.Ext(inputVideo)) + ".dubbed." + format
+	}
+	if err := validateOutput(output, boolOption(req, "overwrite")); err != nil {
+		return Result{}, err
+	}
+
+	emitProgress(emit, "validating", 10)
+	if ctx.Err() != nil {
+		return Result{}, fserrors.New(fserrors.CodeCanceled, "remuxing", "job was canceled.", "", nil)
+	}
+	emitProgress(emit, "remuxing", 40)
+	remuxed, appErr := r.ffmpegRunner().Remux(ctx, inputVideo, subtitlePath, output, ffmpeg.RemuxOptions{
+		Format:        format,
+		SubtitleLang:  stringOption(req, "subtitle_lang"),
+		SubtitleTitle: stringOption(req, "subtitle_title"),
+		DubAudioPath:  dubAudioPath,
+		DubAudioLang:  stringOption(req, "dub_audio_lang"),
+		DubAudioTitle: stringOption(req, "dub_audio_title"),
+	})
+	if appErr != nil {
+		return Result{}, appErr
+	}
+	emitProgress(emit, "finalizing", 95)
+	return Result{
+		InputPath:  inputVideo,
+		OutputPath: remuxed.OutputPath,
+		Provider:   req.Provider,
+		Model:      req.Model,
+		ElapsedSec: remuxed.ElapsedSec,
 		Warnings:   []string{},
 	}, nil
 }

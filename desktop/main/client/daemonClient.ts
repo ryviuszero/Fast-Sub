@@ -11,6 +11,11 @@ import type {
   LocalWeightScanResult,
   ModelStatus,
   ProviderStatus,
+  StudioSubtitleCue,
+  SubtitlePolishRequest,
+  SubtitlePolishResult,
+  SubtitleReadResult,
+  SubtitleWriteResult,
   FFmpegPackageManager,
   UiError
 } from "../../shared/contracts/types";
@@ -82,6 +87,7 @@ function stageLabel(stage: string, type = "transcribe"): string {
     case "transcribing": return "正在转写音频";
     case "translating": return "正在翻译字幕";
     case "burning_in": return "正在烧录字幕";
+    case "remuxing": return "正在无损封装";
     case "rendering": return "正在生成文件";
     case "finalizing": return "正在收尾";
     case "done": return "已完成";
@@ -266,6 +272,9 @@ function titleFor(type: string, inputPath: string, model: string): string {
   }
   if (type === "burn_in") {
     return base.replace(/\.[^.]+$/, ".burned.mp4");
+  }
+  if (type === "remux") {
+    return base.replace(/\.[^.]+$/, ".dubbed");
   }
   return base;
 }
@@ -508,6 +517,92 @@ export class MainDaemonFastSubClient {
     };
   }
 
+  async readSubtitleFile(path: string): Promise<SubtitleReadResult> {
+    const res = record(await this.request("/v1/subtitles/read", {
+      method: "POST",
+      body: { path }
+    }));
+    const cuesRaw = Array.isArray(res.cues) ? res.cues : [];
+    return {
+      path: str(res.path, path),
+      raw: str(res.raw, ""),
+      durationSec: num(res.duration_sec, 0),
+      cues: cuesRaw.map((entry, idx) => {
+        const item = record(entry);
+        return {
+          index: num(item.index, idx + 1),
+          timing: str(item.timing, ""),
+          startSec: num(item.start_sec, 0),
+          endSec: num(item.end_sec, 0),
+          text: str(item.text, "")
+        };
+      })
+    };
+  }
+
+  async writeSubtitleFile(path: string, cues: StudioSubtitleCue[], overwrite = true): Promise<SubtitleWriteResult> {
+    const res = record(await this.request("/v1/subtitles/write", {
+      method: "POST",
+      body: {
+        path,
+        overwrite,
+        cues: cues.map((cue) => ({
+          index: cue.index,
+          timing: cue.timing,
+          start_sec: cue.startSec,
+          end_sec: cue.endSec,
+          text: cue.text
+        }))
+      }
+    }));
+    return {
+      path: str(res.path, path),
+      segments: num(res.segments, cues.length),
+      bytesWritten: num(res.bytes_written, 0)
+    };
+  }
+
+  async polishSubtitles(request: SubtitlePolishRequest): Promise<SubtitlePolishResult> {
+    let secretRef = "";
+    if (request.mode === "api_byok") {
+      secretRef = await this.createProviderSecretRef("api-openai-chat");
+    }
+    const res = record(await this.request("/v1/subtitles/polish", {
+      method: "POST",
+      body: {
+        mode: request.mode,
+        preset: request.preset,
+        target_language: request.targetLanguage,
+        glossary: request.glossary ?? {},
+        base_url: request.baseUrl ?? "",
+        model: request.model ?? "",
+        api_key_secret_ref: secretRef,
+        cues: request.cues.map((cue) => ({
+          index: cue.index,
+          timing: cue.timing,
+          start_sec: cue.startSec,
+          end_sec: cue.endSec,
+          text: cue.text
+        }))
+      }
+    }));
+    const itemsRaw = Array.isArray(res.polished) ? res.polished : [];
+    return {
+      mode: str(res.mode, request.mode),
+      preset: str(res.preset, request.preset),
+      polished: itemsRaw.map((entry, idx) => {
+        const item = record(entry);
+        return {
+          index: num(item.index, idx + 1),
+          before: str(item.before, ""),
+          after: str(item.after, ""),
+          changed: bool(item.changed, false)
+        };
+      }),
+      warnings: stringArray(res.warnings)
+    };
+  }
+
   async listProviders(): Promise<ProviderStatus[]> {
     try {
       const result = record(await this.request("/v1/providers"));
@@ -569,10 +664,10 @@ export class MainDaemonFastSubClient {
       schema_version: 1,
       type: request.type,
       input_path: first,
-      subtitle_path: request.type === "burn_in" ? request.inputPaths[1] ?? "" : undefined,
+      subtitle_path: (request.type === "burn_in" || request.type === "remux") ? request.inputPaths[1] ?? "" : undefined,
       output_path: outputPathFor(request),
       output_type: request.outputType,
-      output_format: request.outputFormat,
+      output_format: request.type === "remux" ? (request.remuxFormat ?? "mkv") : request.outputFormat,
       provider: request.providerId,
       model: request.modelId,
       language: request.language,
@@ -1019,6 +1114,7 @@ function outputPathFor(request: CreateJobRequest): string {
     return `${directory}${sep}${stem}.translated.${extension}`;
   }
   if (request.type === "burn_in") return `${directory}${sep}${stem}.burned.mp4`;
+  if (request.type === "remux") return `${directory}${sep}${stem}.dubbed.${request.remuxFormat ?? "mkv"}`;
   return `${directory}${sep}${stem}.${request.outputFormat}`;
 }
 
@@ -1052,7 +1148,7 @@ function isFFmpegDependencyError(error: unknown): boolean {
 }
 
 function jobNeedsFFmpeg(request: CreateJobRequest): boolean {
-  return request.type === "transcribe" || request.type === "burn_in";
+  return request.type === "transcribe" || request.type === "burn_in" || request.type === "remux";
 }
 
 function eventSummary(value: unknown): Record<string, unknown> {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { ConfigViewModel, CreateJobRequest, EnvironmentStatus, FastSubClient, FFmpegPackageManager, JobDetail, JobEvent, JobStatus, JobSummary, LocalDataCleanupTarget, MockScenario, ModelStatus, ProviderStatus } from "../../../shared/contracts/types";
+import type { ConfigViewModel, CreateJobRequest, EnvironmentStatus, FastSubClient, FFmpegPackageManager, JobDetail, JobEvent, JobStatus, JobSummary, LocalDataCleanupTarget, MockScenario, ModelStatus, ProviderStatus, StudioSubtitleCue, SubtitlePolishRequest } from "../../../shared/contracts/types";
 import { containsSecret } from "../../../shared/privacy/redaction";
 import { defaultConfig, mockPaths } from "../client/mockFixtures";
 import { AppMenu, DebugPanel, NativeDependencyDialog, RemoteConfirmDialog } from "./components";
@@ -47,6 +47,7 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
   const [activeBatchJobIds, setActiveBatchJobIds] = useState<string[]>([]);
   const [activeJob, setActiveJob] = useState<JobDetail | null>(null);
   const [completedBatchJobs, setCompletedBatchJobs] = useState<JobDetail[]>([]);
+  const [studioJob, setStudioJob] = useState<JobDetail | null>(null);
   const [outputDirectoryLabel, setOutputDirectoryLabel] = useState("Same folder as source");
   const [outputDirectoryPath, setOutputDirectoryPath] = useState(mockPaths.output);
   const [openNotice, setOpenNotice] = useState<{ message: string; tone: "ok" | "warn" } | null>(null);
@@ -104,8 +105,16 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
     if (target !== "settings-providers") {
       setProviderSettingsFocus(null);
     }
+    if (target === "studio-watch") {
+      setStudioJob(null);
+    }
     navigateScreen(target);
   }, [navigateScreen, screen]);
+
+  const openInWatchStudio = useCallback((job?: JobDetail | null) => {
+    setStudioJob(job ?? null);
+    navigateScreen("studio-watch");
+  }, [navigateScreen]);
 
   const openProviderSettings = useCallback((focus?: ProviderStatus["capability"]) => {
     setProviderSettingsFocus(focus ?? null);
@@ -959,6 +968,90 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
     setOpenNotice(opened ? null : { message: "Cannot open path", tone: "warn" });
   };
 
+  const readSubtitleFile = useCallback(async (path: string) => {
+    return client.readSubtitleFile ? client.readSubtitleFile(path) : null;
+  }, [client]);
+
+  const writeSubtitleFile = useCallback(async (path: string, cues: StudioSubtitleCue[], overwrite = true) => {
+    return client.writeSubtitleFile ? client.writeSubtitleFile(path, cues, overwrite) : null;
+  }, [client]);
+
+  const polishSubtitles = useCallback(async (request: SubtitlePolishRequest) => {
+    return client.polishSubtitles ? client.polishSubtitles(request) : null;
+  }, [client]);
+
+  const exportStudioMedia = useCallback(async (inputVideo: string, subtitlePath: string, format: "mkv" | "mp4"): Promise<JobDetail | null> => {
+    const outDir = effectiveOutputDirectory([inputVideo], config, outputDirectoryPath);
+    const request: CreateJobRequest = {
+      type: "remux",
+      inputPaths: [inputVideo, subtitlePath],
+      outputDirectory: outDir,
+      outputType: "original_srt",
+      outputFormat: config.outputFormat,
+      remuxFormat: format,
+      outputConflict: "overwrite",
+      language: config.defaultLanguage,
+      targetLanguage: config.targetLanguage,
+      providerId: config.asrProvider,
+      modelId: config.asrModel,
+      remoteUploadConfirmed: false,
+      device: config.device,
+      keepTempFiles: config.keepTempFiles
+    };
+    const created = repairJobPathFromRequest(await client.createJob(request), request);
+    setJobs((current) => mergeCreatedJobs(current, [created]));
+    if (created.status === "failed") {
+      throw new Error(created.error?.message || "Remux export failed.");
+    }
+    if (isTerminalJobStatus(created.status)) {
+      await refreshJobs();
+      return created;
+    }
+    return new Promise<JobDetail>((resolve, reject) => {
+      let settled = false;
+      let latest = created;
+      const unsubscribe = client.subscribeJobEvents(created.id, {
+        onEvent: (event) => {
+          if (settled) {
+            return;
+          }
+          if (event.type === "snapshot" && event.job) {
+            latest = mergeJobSnapshot(latest, event.job);
+          }
+          if (event.type === "succeeded") {
+            settled = true;
+            unsubscribe();
+            void refreshJobs();
+            resolve({
+              ...latest,
+              status: "succeeded",
+              progressPercent: 100,
+              result: event.result ?? latest.result
+            });
+          } else if (event.type === "failed") {
+            settled = true;
+            unsubscribe();
+            void refreshJobs();
+            reject(new Error(event.error?.message || "Remux export failed."));
+          } else if (event.type === "canceled") {
+            settled = true;
+            unsubscribe();
+            void refreshJobs();
+            reject(new Error("Remux export was canceled."));
+          }
+        },
+        onError: (err) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          unsubscribe();
+          reject(new Error(err.message || "Remux export failed."));
+        }
+      });
+    });
+  }, [client, config, outputDirectoryPath, refreshJobs]);
+
   useEffect(() => {
     if (openNotice?.message === TRANSLATION_CONFIG_NOTICE && translationOutputReady(config, providers, translationReady)) {
       setOpenNotice(null);
@@ -1067,6 +1160,12 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
           activeBatchJobIds,
           activeJob,
           completedBatchJobs,
+          studioJob,
+          openInWatchStudio,
+          readSubtitleFile,
+          writeSubtitleFile,
+          polishSubtitles,
+          exportStudioMedia,
           addFiles,
           addFolder,
           addDroppedFiles,
@@ -1543,6 +1642,10 @@ function titleFromRequest(request: CreateJobRequest): string {
   if (request.type === "burn_in") {
     return inputName.replace(/\.[^.\\/]+$/, ".burned.mp4");
   }
+  if (request.type === "remux") {
+    const ext = request.remuxFormat === "mp4" ? "mp4" : "mkv";
+    return inputName.replace(/\.[^.\\/]+$/, `.dubbed.${ext}`);
+  }
   if (request.type === "translate_srt") {
     return inputName.replace(/\.[^.\\/]+$/i, isPlainTextTranslationInput(inputName) ? ".translated.txt" : ".translated.srt");
   }
@@ -1559,6 +1662,10 @@ function outputPathFromRequest(request: CreateJobRequest): string {
   const sep = directory.includes("/") && !directory.includes("\\") ? "/" : "\\";
   if (request.type === "burn_in") {
     return directory ? `${directory}${sep}${stem}.burned.mp4` : `${stem}.burned.mp4`;
+  }
+  if (request.type === "remux") {
+    const ext = request.remuxFormat === "mp4" ? "mp4" : "mkv";
+    return directory ? `${directory}${sep}${stem}.dubbed.${ext}` : `${stem}.dubbed.${ext}`;
   }
   if (request.type === "translate_srt") {
     const extension = isPlainTextTranslationInput(first) ? "txt" : request.outputFormat;

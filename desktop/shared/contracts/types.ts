@@ -4,7 +4,7 @@ export type ModelState = "ready" | "missing" | "installing" | "failed" | "verify
 export type ProviderKind = "local" | "web" | "api" | "native";
 export type ProviderCapability = "stt" | "translation";
 export type ProviderState = "available" | "missing_dependency" | "missing_model" | "missing_api_key" | "invalid_config" | "disabled" | "not_implemented";
-export type JobKind = "transcribe" | "model_install" | "translate_srt" | "burn_in";
+export type JobKind = "transcribe" | "model_install" | "translate_srt" | "burn_in" | "remux";
 export type JobStatus = "queued" | "running" | "canceling" | "succeeded" | "failed" | "canceled" | "interrupted";
 export type JobStage =
   | "validating"
@@ -17,6 +17,7 @@ export type JobStage =
   | "transcribing"
   | "translating"
   | "burning_in"
+  | "remuxing"
   | "rendering"
   | "finalizing"
   | "done";
@@ -186,6 +187,7 @@ export interface CreateJobRequest {
   outputPath?: string;
   outputType: ConfigViewModel["outputType"];
   outputFormat: ConfigViewModel["outputFormat"];
+  remuxFormat?: "mkv" | "mp4";
   outputConflict?: ConfigViewModel["outputConflict"];
   language: string;
   targetLanguage?: string;
@@ -284,6 +286,51 @@ export interface LocalWeightScanResult {
   savedBytes: number;
 }
 
+export interface StudioSubtitleCue {
+  index: number;
+  timing: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface SubtitleReadResult {
+  path: string;
+  raw: string;
+  cues: StudioSubtitleCue[];
+  durationSec: number;
+}
+
+export interface SubtitleWriteResult {
+  path: string;
+  segments: number;
+  bytesWritten: number;
+}
+
+export interface SubtitlePolishRequest {
+  mode: "local_rules" | "local_ollama" | "api_byok";
+  preset: "natural" | "anime" | "dub_compact";
+  targetLanguage: string;
+  glossary?: Record<string, string>;
+  baseUrl?: string;
+  model?: string;
+  cues: StudioSubtitleCue[];
+}
+
+export interface SubtitlePolishItem {
+  index: number;
+  before: string;
+  after: string;
+  changed: boolean;
+}
+
+export interface SubtitlePolishResult {
+  mode: string;
+  preset: string;
+  polished: SubtitlePolishItem[];
+  warnings: string[];
+}
+
 export interface FastSubClient {
   health(): Promise<HealthStatus>;
   version(): Promise<string>;
@@ -305,6 +352,9 @@ export interface FastSubClient {
   verifyModel(modelId: string): Promise<ModelStatus>;
   removeModel(modelId: string): Promise<ModelStatus>;
   scanLocalWeights?(apply?: boolean): Promise<LocalWeightScanResult>;
+  readSubtitleFile?(path: string): Promise<SubtitleReadResult>;
+  writeSubtitleFile?(path: string, cues: StudioSubtitleCue[], overwrite?: boolean): Promise<SubtitleWriteResult>;
+  polishSubtitles?(request: SubtitlePolishRequest): Promise<SubtitlePolishResult>;
   listProviders(): Promise<ProviderStatus[]>;
   testProvider(providerId: string, mode: "static" | "live"): Promise<ProviderStatus>;
   createJob(request: CreateJobRequest): Promise<JobDetail>;

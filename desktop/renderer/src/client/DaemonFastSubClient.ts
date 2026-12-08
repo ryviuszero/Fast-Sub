@@ -15,7 +15,12 @@ import type {
   LocalDataCleanupTarget,
   LocalWeightScanResult,
   ModelStatus,
-  ProviderStatus
+  ProviderStatus,
+  StudioSubtitleCue,
+  SubtitlePolishRequest,
+  SubtitlePolishResult,
+  SubtitleReadResult,
+  SubtitleWriteResult
 } from "../../../shared/contracts/types";
 
 type SubscribeFn = (jobId: string, handlers: JobEventHandlers) => () => void;
@@ -41,6 +46,9 @@ export interface FastSubClientBridge {
   verifyModel(modelId: string): Promise<ModelStatus>;
   removeModel(modelId: string): Promise<ModelStatus>;
   scanLocalWeights?(apply?: boolean): Promise<LocalWeightScanResult>;
+  readSubtitleFile?(path: string): Promise<SubtitleReadResult>;
+  writeSubtitleFile?(path: string, cues: StudioSubtitleCue[], overwrite?: boolean): Promise<SubtitleWriteResult>;
+  polishSubtitles?(request: SubtitlePolishRequest): Promise<SubtitlePolishResult>;
   listProviders(): Promise<ProviderStatus[]>;
   testProvider(providerId: string, mode: "static" | "live"): Promise<ProviderStatus>;
   createJob(request: CreateJobRequest): Promise<JobDetail>;
@@ -81,6 +89,24 @@ export class DaemonFastSubClient implements FastSubClient {
     return this.bridge.scanLocalWeights
       ? this.bridge.scanLocalWeights(apply)
       : Promise.resolve({ scannedRoots: [], matches: [], reusedCount: 0, savedBytes: 0 });
+  }
+  readSubtitleFile(path: string): Promise<SubtitleReadResult> {
+    if (!this.bridge.readSubtitleFile) {
+      return Promise.reject(new Error("readSubtitleFile unavailable"));
+    }
+    return this.bridge.readSubtitleFile(path);
+  }
+  writeSubtitleFile(path: string, cues: StudioSubtitleCue[], overwrite = true): Promise<SubtitleWriteResult> {
+    if (!this.bridge.writeSubtitleFile) {
+      return Promise.reject(new Error("writeSubtitleFile unavailable"));
+    }
+    return this.bridge.writeSubtitleFile(path, cues, overwrite);
+  }
+  polishSubtitles(request: SubtitlePolishRequest): Promise<SubtitlePolishResult> {
+    if (!this.bridge.polishSubtitles) {
+      return Promise.reject(new Error("polishSubtitles unavailable"));
+    }
+    return this.bridge.polishSubtitles(request);
   }
   listProviders(): Promise<ProviderStatus[]> { return this.bridge.listProviders(); }
   testProvider(providerId: string, mode: "static" | "live"): Promise<ProviderStatus> { return this.bridge.testProvider(providerId, mode); }

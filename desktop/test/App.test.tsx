@@ -7,7 +7,7 @@ import { QueueDetail } from "../renderer/src/app/screens/queue";
 import { SettingsDiagnostics } from "../renderer/src/app/screens/settings";
 import { MockFastSubClient } from "../renderer/src/client/MockFastSubClient";
 import { baseEnvironment, baseModels, baseProviders, createSeedJob, defaultConfig } from "../renderer/src/client/mockFixtures";
-import type { ConfigViewModel, CreateJobRequest, EnvironmentStatus, JobDetail, JobEventHandlers, JobSummary, LocalDataCleanupTarget, ModelStatus, ProviderStatus, UiError } from "../shared/contracts/types";
+import type { ConfigViewModel, CreateJobRequest, EnvironmentStatus, JobDetail, JobEventHandlers, JobSummary, LocalDataCleanupTarget, ModelStatus, ProviderStatus, StudioSubtitleCue, SubtitlePolishRequest, SubtitlePolishResult, SubtitleReadResult, SubtitleWriteResult, UiError } from "../shared/contracts/types";
 
 beforeEach(() => {
   setNavigatorLanguage("zh-CN");
@@ -2091,6 +2091,133 @@ describe("Fast Sub v2 studio, model packs, and context polish", () => {
     expect(await screen.findByText("severance_s02_clip.mkv")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Context Polish" })).toBeInTheDocument();
     expect(document.querySelector(".studio-shell")?.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it("opens a completed job in WatchStudio, runs Layer 1/2 polish, saves edited cues, and exports lossless MKV via remux", async () => {
+    class RealStudioMockClient extends MockFastSubClient {
+      readCalls: string[] = [];
+      writeCalls: Array<{ path: string; cues: StudioSubtitleCue[]; overwrite?: boolean }> = [];
+      polishCalls: SubtitlePolishRequest[] = [];
+      createCalls: CreateJobRequest[] = [];
+      completedTranscribeJob?: JobDetail;
+
+      constructor() {
+        super("setupReady");
+      }
+
+      override async readSubtitleFile(path: string): Promise<SubtitleReadResult> {
+        this.readCalls.push(path);
+        return super.readSubtitleFile(path);
+      }
+
+      override async writeSubtitleFile(path: string, cues: StudioSubtitleCue[], overwrite = true): Promise<SubtitleWriteResult> {
+        this.writeCalls.push({ path, cues, overwrite });
+        return super.writeSubtitleFile(path, cues, overwrite);
+      }
+
+      override async polishSubtitles(request: SubtitlePolishRequest): Promise<SubtitlePolishResult> {
+        this.polishCalls.push(request);
+        return super.polishSubtitles(request);
+      }
+
+      override async createJob(request: CreateJobRequest): Promise<JobDetail> {
+        this.createCalls.push(request);
+        const job = await super.createJob(request);
+        if (request.type === "transcribe") {
+          const done: JobDetail = {
+            ...job,
+            inputPaths: ["/videos/demo.mkv"],
+            title: "demo.mkv",
+            currentFile: "/videos/demo.mkv",
+            status: "succeeded",
+            statusLabel: "已完成",
+            progressPercent: 100,
+            stageLabel: "已完成",
+            result: {
+              subtitlePath: "/videos/demo.srt",
+              outputFolder: "/videos",
+              summary: "done",
+              durationLabel: "00:09",
+              language: "zh"
+            }
+          };
+          this.completedTranscribeJob = done;
+          return done;
+        }
+        return job;
+      }
+
+      override async getJob(jobId: string): Promise<JobDetail> {
+        if (this.completedTranscribeJob?.id === jobId) {
+          return this.completedTranscribeJob;
+        }
+        return super.getJob(jobId);
+      }
+
+      override async listJobs(): Promise<JobSummary[]> {
+        const list = await super.listJobs();
+        if (!this.completedTranscribeJob) {
+          return list;
+        }
+        const done = this.completedTranscribeJob;
+        return list.map((item) => item.id === done.id ? {
+          ...item,
+          status: done.status,
+          statusLabel: done.statusLabel,
+          progressPercent: done.progressPercent,
+          stageLabel: done.stageLabel,
+          completedAt: done.completedAt
+        } : item);
+      }
+    }
+
+    const client = new RealStudioMockClient();
+    window.localStorage.setItem("fast-sub:onboarding-complete", "1");
+    render(<App client={client} />);
+    await waitForLocalReady();
+
+    const mediaFile = Object.assign(new File(["mock"], "demo.mkv", { type: "video/x-matroska" }), {
+      path: "/videos/demo.mkv"
+    });
+    dropFileOn("拖拽视频到这里", mediaFile);
+    expect(await screen.findByText("demo.mkv")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "生成字幕" }).at(-1) as HTMLElement);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "字幕生成完成" })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "打开配音试看台" }));
+    await waitFor(() => expect(client.readCalls).toEqual(["/videos/demo.srt"]));
+    expect(screen.getByRole("button", { name: "当前任务" })).toHaveClass("on");
+    expect(await screen.findByText("demo.mkv")).toBeInTheDocument();
+    expect(screen.getAllByText("Thank you for watching!").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByDisplayValue("人心这种东西，就算活一千年也搞不懂。")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "语境润色" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用本地规则清理" }));
+    await waitFor(() => expect(client.polishCalls.some((req) => req.mode === "local_rules")).toBe(true));
+    expect(await screen.findByText("已应用：清理 1 条字幕（共 2 条）")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "运行语境润色" }));
+    await waitFor(() => expect(client.polishCalls.some((req) => req.mode === "local_ollama")).toBe(true));
+    const diffHeading = await screen.findByText("语境润色前后对比");
+    expect(within(diffHeading.closest("section") as HTMLElement).getByText(/人心这种事，活上千年也摸不透啊。/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "台词与重配" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存字幕" }));
+    await waitFor(() => expect(client.writeCalls.length).toBeGreaterThanOrEqual(1));
+    expect(client.writeCalls.at(-1)?.path).toBe("/videos/demo.srt");
+    expect(await screen.findByText("已保存字幕")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "无损封装导出" }));
+    expect(await screen.findByRole("heading", { name: "无损封装导出" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "开始导出" }));
+
+    await waitFor(() => expect(client.createCalls.some((req) => req.type === "remux")).toBe(true));
+    const remuxReq = client.createCalls.find((req) => req.type === "remux");
+    expect(remuxReq?.remuxFormat).toBe("mkv");
+    expect(remuxReq?.inputPaths).toEqual(["/videos/demo.mkv", "/videos/demo.srt"]);
+    await waitFor(() => expect(screen.getByText("导出完成（已就绪）")).toBeInTheDocument());
+    expect(screen.getByText("demo.dubbed.mkv")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开输出文件夹" })).toBeInTheDocument();
   });
 });
 

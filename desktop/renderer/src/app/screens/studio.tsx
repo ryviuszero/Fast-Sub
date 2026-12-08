@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
+import type { StudioSubtitleCue } from "../../../../shared/contracts/types";
 import { Chip, Chrome, Divider, Footer, KV, Segment, Tabs, Toggle } from "../components";
 import { useT } from "../i18n";
 import type { RenderProps } from "../types";
 
 type SampleId = "anime" | "drama";
+type SourceMode = SampleId | "job";
 type AudioTrackMode = "original" | "voice_over" | "full_dub";
 type PolishEngine = "ollama" | "byok";
 type PolishTone = "natural" | "anime" | "dub_compact";
@@ -19,6 +21,19 @@ interface StudioCue {
   sourceText: string;
   targetTextKey: string;
   polishedTextKey: string;
+  initialOverflowSec: number;
+}
+
+interface DisplayCue {
+  id: string;
+  index: number;
+  timing: string;
+  start: number;
+  end: number;
+  speakerLabel: string;
+  sourceText: string;
+  defaultText: string;
+  polishedText: string;
   initialOverflowSec: number;
 }
 
@@ -199,12 +214,77 @@ function formatSeconds(sec: number): string {
   return `${String(mins).padStart(2, "0")}:${rem.toFixed(1).padStart(4, "0")}`;
 }
 
+function baseFileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+function parentDir(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const index = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (index <= 0) {
+    return trimmed;
+  }
+  if (index === 2 && /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return trimmed.slice(0, 3);
+  }
+  return trimmed.slice(0, index);
+}
+
+function parseGlossaryText(raw: string): Record<string, string> {
+  const glossary: Record<string, string> = {};
+  for (const part of raw.split(/[,，\n;]/)) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const eqIdx = trimmed.search(/[=:：]/);
+    if (eqIdx <= 0) {
+      continue;
+    }
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim();
+    if (key && val) {
+      glossary[key] = val;
+    }
+  }
+  return glossary;
+}
+
 export function WatchStudio(props: RenderProps) {
   const t = useT();
-  const { config, jobs, activeJob, openProviderSettings, setScreen, updateConfig } = props;
+  const {
+    config,
+    jobs,
+    activeJob,
+    openProviderSettings,
+    setScreen,
+    updateConfig,
+    studioJob,
+    readSubtitleFile,
+    writeSubtitleFile,
+    polishSubtitles,
+    exportStudioMedia,
+    openMock
+  } = props;
 
+  const hasStudioJob = Boolean(studioJob && (studioJob.result?.subtitlePath || studioJob.inputPaths[0]));
   const [sampleId, setSampleId] = useState<SampleId>("anime");
+  const [sourceMode, setSourceMode] = useState<SourceMode>(() => (hasStudioJob ? "job" : "anime"));
   const sample = STUDIO_SAMPLES[sampleId];
+
+  const [jobCues, setJobCues] = useState<StudioSubtitleCue[]>([]);
+  const [jobDurationSec, setJobDurationSec] = useState<number>(24);
+  const [jobSubtitlePath, setJobSubtitlePath] = useState<string>("");
+  const [jobLoading, setJobLoading] = useState(false);
+  const [jobLoadError, setJobLoadError] = useState<string | null>(null);
+  const [jobSaving, setJobSaving] = useState(false);
+  const [jobSaved, setJobSaved] = useState(false);
+  const [jobLayer1Summary, setJobLayer1Summary] = useState<{ changed: number; total: number } | null>(null);
+  const [jobPolishDiff, setJobPolishDiff] = useState<{ before: string; after: string } | null>(null);
+  const [polishRunning, setPolishRunning] = useState(false);
+  const [polishError, setPolishError] = useState<string | null>(null);
+  const [exportedPath, setExportedPath] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const [trackMode, setTrackMode] = useState<AudioTrackMode>(() => {
     if (config.dubbingMode === "voice_over" || config.dubbingMode === "full_dub") {
@@ -246,11 +326,13 @@ export function WatchStudio(props: RenderProps) {
     config.contextPolishMode === "api_byok" ? "byok" : "ollama"
   );
   const [polishTone, setPolishTone] = useState<PolishTone>(config.contextPolishPreset ?? "natural");
-  const [glossaryText, setGlossaryText] = useState<Record<SampleId, string>>({
+  const [glossaryText, setGlossaryText] = useState<Record<SourceMode, string>>({
+    job: "",
     anime: STUDIO_SAMPLES.anime.defaultGlossary,
     drama: STUDIO_SAMPLES.drama.defaultGlossary
   });
-  const [polishApplied, setPolishApplied] = useState<Record<SampleId, boolean>>({
+  const [polishApplied, setPolishApplied] = useState<Record<SourceMode, boolean>>({
+    job: false,
     anime: false,
     drama: false
   });
@@ -273,27 +355,122 @@ export function WatchStudio(props: RenderProps) {
   }, []);
 
   useEffect(() => {
+    if (!studioJob) {
+      setSourceMode((current) => (current === "job" ? "anime" : current));
+      return;
+    }
+    const nextSubtitlePath = studioJob.result?.subtitlePath ?? "";
+    setSourceMode("job");
+    setPlaying(false);
+    setJobSubtitlePath(nextSubtitlePath);
+    setJobCues([]);
+    setJobLoadError(null);
+    setJobSaving(false);
+    setJobSaved(false);
+    setJobLayer1Summary(null);
+    setJobPolishDiff(null);
+    setPolishError(null);
+    setPolishApplied((current) => ({ ...current, job: false }));
+    setExportedPath(null);
+    setExportError(null);
+    if (!nextSubtitlePath || !readSubtitleFile) {
+      return;
+    }
+    let canceled = false;
+    setJobLoading(true);
+    void readSubtitleFile(nextSubtitlePath)
+      .then((res) => {
+        if (canceled || !res) {
+          return;
+        }
+        setJobSubtitlePath(res.path || nextSubtitlePath);
+        setJobCues(res.cues);
+        const lastEnd = res.cues[res.cues.length - 1]?.endSec ?? 0;
+        setJobDurationSec(Math.max(1, res.durationSec || lastEnd || 24));
+        setCurrentTime(res.cues[0]?.startSec ?? 0);
+      })
+      .catch((err) => {
+        if (!canceled) {
+          setJobLoadError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!canceled) {
+          setJobLoading(false);
+        }
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [studioJob?.id, studioJob?.result?.subtitlePath, readSubtitleFile]);
+
+  const isJobMode = sourceMode === "job" && Boolean(studioJob);
+  const displayDurationSec = isJobMode ? jobDurationSec : sample.durationSec;
+
+  useEffect(() => {
     if (!playing) {
       return;
     }
     const timer = window.setInterval(() => {
       setCurrentTime((prev) => {
         const next = prev + 0.2;
-        return next >= sample.durationSec ? 0 : Number(next.toFixed(1));
+        return next >= displayDurationSec ? 0 : Number(next.toFixed(1));
       });
     }, 200);
     return () => window.clearInterval(timer);
-  }, [playing, sample.durationSec]);
+  }, [playing, displayDurationSec]);
+
+  const displayCues: DisplayCue[] = useMemo(() => {
+    if (isJobMode && studioJob) {
+      return jobCues.map((cue) => ({
+        id: `job-${studioJob.id}-${cue.index}`,
+        index: cue.index,
+        timing: cue.timing,
+        start: cue.startSec,
+        end: cue.endSec,
+        speakerLabel: `#${cue.index}`,
+        sourceText: cue.timing,
+        defaultText: cue.text,
+        polishedText: cue.text,
+        initialOverflowSec: 0
+      }));
+    }
+    return sample.cues.map((cue, idx) => ({
+      id: cue.id,
+      index: idx + 1,
+      timing: `${formatSeconds(cue.start)} --> ${formatSeconds(cue.end)}`,
+      start: cue.start,
+      end: cue.end,
+      speakerLabel: t(cue.speakerLabelKey),
+      sourceText: cue.sourceText,
+      defaultText: t(cue.targetTextKey),
+      polishedText: t(cue.polishedTextKey),
+      initialOverflowSec: cue.initialOverflowSec
+    }));
+  }, [isJobMode, studioJob, jobCues, sample.cues, t]);
 
   const activeCue = useMemo(() => {
-    return sample.cues.find((cue) => currentTime >= cue.start && currentTime < cue.end) ?? sample.cues[0];
-  }, [currentTime, sample.cues]);
+    return displayCues.find((cue) => currentTime >= cue.start && currentTime < cue.end) ?? displayCues[0] ?? null;
+  }, [currentTime, displayCues]);
 
-  const cueTextFor = (cue: StudioCue) => {
+  const cueTextFor = (cue: DisplayCue) => {
     if (cueEdits[cue.id] !== undefined) {
       return cueEdits[cue.id];
     }
-    return t(cue.targetTextKey);
+    return cue.defaultText;
+  };
+
+  const buildEditedJobCues = (): StudioSubtitleCue[] => {
+    if (!studioJob) {
+      return [];
+    }
+    return jobCues.map((cue) => {
+      const id = `job-${studioJob.id}-${cue.index}`;
+      return {
+        ...cue,
+        text: cueEdits[id] !== undefined ? cueEdits[id] : cue.text
+      };
+    });
   };
 
   const handleTrackSwitch = (index: number) => {
@@ -306,9 +483,22 @@ export function WatchStudio(props: RenderProps) {
   };
 
   const handleSampleSwitch = (index: number) => {
+    setPlaying(false);
+    if (hasStudioJob) {
+      if (index === 0) {
+        setSourceMode("job");
+        setCurrentTime(jobCues[0]?.startSec ?? 0);
+        return;
+      }
+      const nextSample: SampleId = index === 2 ? "drama" : "anime";
+      setSampleId(nextSample);
+      setSourceMode(nextSample);
+      setCurrentTime(12.2);
+      return;
+    }
     const nextSample: SampleId = index === 1 ? "drama" : "anime";
     setSampleId(nextSample);
-    setPlaying(false);
+    setSourceMode(nextSample);
     setCurrentTime(12.2);
   };
 
@@ -318,44 +508,146 @@ export function WatchStudio(props: RenderProps) {
       return;
     }
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    setCurrentTime(Number((ratio * sample.durationSec).toFixed(1)));
+    setCurrentTime(Number((ratio * displayDurationSec).toFixed(1)));
   };
 
-  const triggerSingleRedub = (cue: StudioCue) => {
+  const triggerSingleRedub = (cue: DisplayCue) => {
     setRedubStatus((current) => ({ ...current, [cue.id]: "running" }));
     const timer = window.setTimeout(() => {
       setRedubStatus((current) => ({ ...current, [cue.id]: "done" }));
       setResolvedOverflowIds((current) => ({ ...current, [cue.id]: true }));
       if (cue.initialOverflowSec > 0 && cueEdits[cue.id] === undefined) {
-        setCueEdits((current) => ({ ...current, [cue.id]: t(cue.polishedTextKey) }));
+        setCueEdits((current) => ({ ...current, [cue.id]: cue.polishedText }));
       }
     }, 180);
     timersRef.current.push(timer);
   };
 
-  const applyContextPolish = () => {
-    const snapshot: Record<string, string> = {};
-    const nextEdits: Record<string, string> = {};
-    const nextResolved: Record<string, boolean> = {};
-    for (const cue of sample.cues) {
-      snapshot[cue.id] = cueEdits[cue.id] ?? t(cue.targetTextKey);
-      nextEdits[cue.id] = t(cue.polishedTextKey);
-      nextResolved[cue.id] = true;
+  const handleSaveSubtitles = async () => {
+    if (!writeSubtitleFile || !jobSubtitlePath || jobCues.length === 0) {
+      return;
     }
-    setPrePolishSnapshot((current) => ({ ...current, ...snapshot }));
-    setCueEdits((current) => ({ ...current, ...nextEdits }));
-    setResolvedOverflowIds((current) => ({ ...current, ...nextResolved }));
-    setPolishApplied((current) => ({ ...current, [sample.id]: true }));
-    void updateConfig({
-      contextPolishMode: polishEngine === "byok" ? "api_byok" : "local_ollama",
-      contextPolishPreset: polishTone
-    });
+    setJobSaving(true);
+    setJobSaved(false);
+    setJobLoadError(null);
+    try {
+      await writeSubtitleFile(jobSubtitlePath, buildEditedJobCues(), true);
+      setJobSaved(true);
+    } catch (err) {
+      setJobLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setJobSaving(false);
+    }
+  };
+
+  const applyLayer1Rules = async () => {
+    if (!isJobMode || !polishSubtitles || !studioJob) {
+      return;
+    }
+    const currentCues = buildEditedJobCues();
+    if (currentCues.length === 0) {
+      return;
+    }
+    const snapshot: Record<string, string> = {};
+    for (const cue of currentCues) {
+      snapshot[`job-${studioJob.id}-${cue.index}`] = cue.text;
+    }
+    setPolishError(null);
+    try {
+      const res = await polishSubtitles({
+        mode: "local_rules",
+        preset: polishTone,
+        targetLanguage: config.targetLanguage || "zh",
+        glossary: parseGlossaryText(glossaryText.job),
+        cues: currentCues
+      });
+      if (!res) {
+        return;
+      }
+      const nextEdits: Record<string, string> = {};
+      let changed = 0;
+      for (const item of res.polished) {
+        const id = `job-${studioJob.id}-${item.index}`;
+        nextEdits[id] = item.after;
+        if (item.changed) {
+          changed += 1;
+        }
+      }
+      setPrePolishSnapshot((current) => ({ ...current, ...snapshot }));
+      setCueEdits((current) => ({ ...current, ...nextEdits }));
+      setJobLayer1Summary({ changed, total: currentCues.length });
+      setJobSaved(false);
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const applyContextPolish = async () => {
+    if (!isJobMode || !polishSubtitles || !studioJob) {
+      const snapshot: Record<string, string> = {};
+      const nextEdits: Record<string, string> = {};
+      const nextResolved: Record<string, boolean> = {};
+      for (const cue of sample.cues) {
+        snapshot[cue.id] = cueEdits[cue.id] ?? t(cue.targetTextKey);
+        nextEdits[cue.id] = t(cue.polishedTextKey);
+        nextResolved[cue.id] = true;
+      }
+      setPrePolishSnapshot((current) => ({ ...current, ...snapshot }));
+      setCueEdits((current) => ({ ...current, ...nextEdits }));
+      setResolvedOverflowIds((current) => ({ ...current, ...nextResolved }));
+      setPolishApplied((current) => ({ ...current, [sample.id]: true }));
+      void updateConfig({
+        contextPolishMode: polishEngine === "byok" ? "api_byok" : "local_ollama",
+        contextPolishPreset: polishTone
+      });
+      return;
+    }
+    const currentCues = buildEditedJobCues();
+    if (currentCues.length === 0) {
+      return;
+    }
+    const snapshot: Record<string, string> = {};
+    for (const cue of currentCues) {
+      snapshot[`job-${studioJob.id}-${cue.index}`] = cue.text;
+    }
+    setPolishRunning(true);
+    setPolishError(null);
+    try {
+      const mode = polishEngine === "byok" ? "api_byok" : "local_ollama";
+      const res = await polishSubtitles({
+        mode,
+        preset: polishTone,
+        targetLanguage: config.targetLanguage || "zh",
+        glossary: parseGlossaryText(glossaryText.job),
+        cues: currentCues
+      });
+      if (res) {
+        const nextEdits: Record<string, string> = {};
+        for (const item of res.polished) {
+          nextEdits[`job-${studioJob.id}-${item.index}`] = item.after;
+        }
+        const firstDiff = res.polished.find((item) => item.changed) ?? res.polished[0];
+        setPrePolishSnapshot((current) => ({ ...current, ...snapshot }));
+        setCueEdits((current) => ({ ...current, ...nextEdits }));
+        setJobPolishDiff(firstDiff ? { before: firstDiff.before, after: firstDiff.after } : null);
+        setPolishApplied((current) => ({ ...current, job: true }));
+        setJobSaved(false);
+        void updateConfig({
+          contextPolishMode: mode,
+          contextPolishPreset: polishTone
+        });
+      }
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPolishRunning(false);
+    }
   };
 
   const undoContextPolish = () => {
     setCueEdits((current) => {
       const next = { ...current };
-      for (const cue of sample.cues) {
+      for (const cue of displayCues) {
         if (prePolishSnapshot[cue.id] !== undefined) {
           next[cue.id] = prePolishSnapshot[cue.id];
         } else {
@@ -366,14 +658,18 @@ export function WatchStudio(props: RenderProps) {
     });
     setResolvedOverflowIds((current) => {
       const next = { ...current };
-      for (const cue of sample.cues) {
+      for (const cue of displayCues) {
         if (redubStatus[cue.id] !== "done") {
           delete next[cue.id];
         }
       }
       return next;
     });
-    setPolishApplied((current) => ({ ...current, [sample.id]: false }));
+    if (sourceMode === "job") {
+      setJobPolishDiff(null);
+      setJobSaved(false);
+    }
+    setPolishApplied((current) => ({ ...current, [sourceMode]: false }));
   };
 
   const handleRunPolish = () => {
@@ -381,15 +677,49 @@ export function WatchStudio(props: RenderProps) {
       setByokConfirmOpen(true);
       return;
     }
-    applyContextPolish();
+    void applyContextPolish();
   };
 
-  const startExport = () => {
+  const jobVideoPath = studioJob?.inputPaths[0] || studioJob?.currentFile || "";
+  const displayFileName = isJobMode && studioJob
+    ? baseFileName(jobVideoPath || jobSubtitlePath || studioJob.title)
+    : sample.fileName;
+  const langBadge = isJobMode && studioJob
+    ? `${studioJob.language || config.defaultLanguage || "auto"} -> ${config.targetLanguage || "zh"}`
+    : t(sample.langPairLabelKey);
+
+  const startExport = async () => {
+    if (!isJobMode) {
+      setExportState("running");
+      const timer = window.setTimeout(() => {
+        setExportState("done");
+      }, 220);
+      timersRef.current.push(timer);
+      return;
+    }
     setExportState("running");
-    const timer = window.setTimeout(() => {
+    setExportError(null);
+    setExportedPath(null);
+    try {
+      if (writeSubtitleFile && jobSubtitlePath && jobCues.length > 0) {
+        await writeSubtitleFile(jobSubtitlePath, buildEditedJobCues(), true);
+        setJobSaved(true);
+      }
+      if (exportFormat === "srt") {
+        setExportedPath(jobSubtitlePath);
+        setExportState("done");
+        return;
+      }
+      if (!exportStudioMedia) {
+        throw new Error("Export service unavailable.");
+      }
+      const res = await exportStudioMedia(jobVideoPath, jobSubtitlePath, exportFormat);
+      setExportedPath(res?.result?.subtitlePath || null);
       setExportState("done");
-    }, 220);
-    timersRef.current.push(timer);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+      setExportState("idle");
+    }
   };
 
   const trackIndex = trackMode === "original" ? 0 : trackMode === "voice_over" ? 1 : 2;
@@ -399,12 +729,12 @@ export function WatchStudio(props: RenderProps) {
       ? `${t("Track voice over")} (${duckDb} dB)`
       : `${t("Track full dub")} · ${t("BGM preserved tag")}`;
   const overflowCue = sample.cues.find((cue) => cue.initialOverflowSec > 0) ?? sample.cues[2];
-  const progressPct = Math.round((currentTime / sample.durationSec) * 100);
+  const progressPct = displayDurationSec > 0 ? Math.min(100, Math.round((currentTime / displayDurationSec) * 100)) : 0;
   const exportedName = exportFormat === "mkv"
-    ? sample.fileName.replace(/\.[^.]+$/, ".dubbed.mkv")
+    ? displayFileName.replace(/\.[^.]+$/, ".dubbed.mkv")
     : exportFormat === "mp4"
-      ? sample.fileName.replace(/\.[^.]+$/, ".dubbed.mp4")
-      : sample.fileName.replace(/\.[^.]+$/, ".bilingual.srt");
+      ? displayFileName.replace(/\.[^.]+$/, ".dubbed.mp4")
+      : displayFileName.replace(/\.[^.]+$/, ".bilingual.srt");
 
   return (
     <div className="wf">
@@ -414,8 +744,12 @@ export function WatchStudio(props: RenderProps) {
         right={(
           <>
             <Segment
-              items={[t("Sample preset anime"), t("Sample preset drama")]}
-              active={sampleId === "drama" ? 1 : 0}
+              items={hasStudioJob
+                ? [t("Source current job"), t("Sample preset anime"), t("Sample preset drama")]
+                : [t("Sample preset anime"), t("Sample preset drama")]}
+              active={hasStudioJob
+                ? (sourceMode === "job" ? 0 : sourceMode === "drama" ? 2 : 1)
+                : (sampleId === "drama" ? 1 : 0)}
               onSelect={handleSampleSwitch}
             />
             <span className="spacer" />
@@ -426,6 +760,8 @@ export function WatchStudio(props: RenderProps) {
               className="btn sm primary"
               onClick={() => {
                 setExportState("idle");
+                setExportError(null);
+                setExportedPath(null);
                 setExportOpen(true);
               }}
               type="button"
@@ -441,12 +777,12 @@ export function WatchStudio(props: RenderProps) {
           <div className="studio-viewport" aria-label={t("Watch studio viewport")}>
             <div className="studio-viewport-top">
               <div className="row gap-8 mid wrap">
-                <span className="mono">{sample.fileName}</span>
-                <span className="studio-badge">{t(sample.langPairLabelKey)}</span>
+                <span className="mono">{displayFileName}</span>
+                <span className="studio-badge">{langBadge}</span>
               </div>
               <div className="row gap-6 mid wrap">
                 <span className="studio-badge studio-badge-track">{activeTrackLabel}</span>
-                <span className="studio-badge">{t(activeCue.speakerLabelKey)}</span>
+                {activeCue && <span className="studio-badge">{activeCue.speakerLabel}</span>}
               </div>
             </div>
 
@@ -470,8 +806,14 @@ export function WatchStudio(props: RenderProps) {
             </div>
 
             <div className="studio-captions">
-              <strong className="studio-caption-target">{cueTextFor(activeCue)}</strong>
-              <span className="studio-caption-source mono">{activeCue.sourceText}</span>
+              {activeCue ? (
+                <>
+                  <strong className="studio-caption-target">{cueTextFor(activeCue)}</strong>
+                  <span className="studio-caption-source mono">{activeCue.sourceText}</span>
+                </>
+              ) : (
+                <span className="caption">{jobLoadError ?? t("No editable cues")}</span>
+              )}
             </div>
           </div>
 
@@ -487,7 +829,11 @@ export function WatchStudio(props: RenderProps) {
                 </button>
                 <button
                   className="btn sm ghost"
+                  disabled={!activeCue}
                   onClick={() => {
+                    if (!activeCue) {
+                      return;
+                    }
                     setCurrentTime(activeCue.start);
                     setPlaying(true);
                   }}
@@ -495,7 +841,7 @@ export function WatchStudio(props: RenderProps) {
                 >
                   {t("Replay current cue")}
                 </button>
-                <span className="mono">{formatSeconds(currentTime)} / {formatSeconds(sample.durationSec)}</span>
+                <span className="mono">{formatSeconds(currentTime)} / {formatSeconds(displayDurationSec)}</span>
               </div>
               <div className="row gap-8 mid wrap">
                 <span className="caption">{t("AB track label")}</span>
@@ -513,24 +859,24 @@ export function WatchStudio(props: RenderProps) {
               onClick={handleScrub}
               role="slider"
               aria-valuemin={0}
-              aria-valuemax={sample.durationSec}
+              aria-valuemax={displayDurationSec}
               aria-valuenow={Math.round(currentTime)}
             >
               <div className="progress accent">
                 <i style={{ width: `${progressPct}%` }} />
               </div>
               <div className="studio-cue-ticks">
-                {sample.cues.map((cue) => (
+                {displayCues.map((cue) => (
                   <button
                     key={cue.id}
-                    className={`studio-cue-tick ${cue.id === activeCue.id ? "active" : ""}`}
+                    className={`studio-cue-tick ${activeCue && cue.id === activeCue.id ? "active" : ""}`}
                     onClick={(event) => {
                       event.stopPropagation();
                       setCurrentTime(cue.start);
                     }}
                     type="button"
                   >
-                    {t(cue.speakerLabelKey)}
+                    {cue.speakerLabel}
                   </button>
                 ))}
               </div>
@@ -606,60 +952,85 @@ export function WatchStudio(props: RenderProps) {
           <div className="studio-inspector-body">
             {inspectorTab === 0 && (
               <div className="settings-list">
-                {sample.cues.map((cue) => {
-                  const isActive = cue.id === activeCue.id;
-                  const state = redubStatus[cue.id] ?? "idle";
-                  const resolved = Boolean(resolvedOverflowIds[cue.id]);
-                  const hasOverflow = cue.initialOverflowSec > 0 && !resolved;
-                  return (
-                    <article
-                      key={cue.id}
-                      className={`cue-card ${isActive ? "cue-active" : ""}`}
-                      onClick={() => setCurrentTime(cue.start)}
+                {isJobMode && writeSubtitleFile && (
+                  <div className="between gap-8 wrap">
+                    <button
+                      className="btn sm primary"
+                      disabled={jobSaving || !jobSubtitlePath || jobCues.length === 0}
+                      onClick={() => void handleSaveSubtitles()}
+                      type="button"
                     >
-                      <div className="between gap-6 wrap">
-                        <div className="row gap-6 mid wrap">
-                          <span className="mono">{formatSeconds(cue.start)} - {formatSeconds(cue.end)}</span>
-                          <Chip>{t(cue.speakerLabelKey)}</Chip>
+                      {t("Save subtitles")}
+                    </button>
+                    {jobSaved && <Chip tone="ok">{t("Subtitles saved")}</Chip>}
+                  </div>
+                )}
+                {jobLoadError && (
+                  <section className="panel warn-panel col gap-6">
+                    <p className="caption no-margin">{jobLoadError}</p>
+                  </section>
+                )}
+                {displayCues.length === 0 ? (
+                  <p className="caption no-margin">{jobLoading ? t("Polishing status").replace(/.*$/, "") || t("No editable cues") : t("No editable cues")}</p>
+                ) : (
+                  displayCues.map((cue) => {
+                    const isActive = Boolean(activeCue && cue.id === activeCue.id);
+                    const state = redubStatus[cue.id] ?? "idle";
+                    const resolved = Boolean(resolvedOverflowIds[cue.id]);
+                    const hasOverflow = cue.initialOverflowSec > 0 && !resolved;
+                    return (
+                      <article
+                        key={cue.id}
+                        className={`cue-card ${isActive ? "cue-active" : ""}`}
+                        onClick={() => setCurrentTime(cue.start)}
+                      >
+                        <div className="between gap-6 wrap">
+                          <div className="row gap-6 mid wrap">
+                            <span className="mono">{formatSeconds(cue.start)} - {formatSeconds(cue.end)}</span>
+                            <Chip>{cue.speakerLabel}</Chip>
+                          </div>
+                          {state === "running" && <Chip tone="accent">{t("Redubbing line")}</Chip>}
+                          {state === "done" && <Chip tone="ok">{t("Single line redubbed")}</Chip>}
+                          {state === "idle" && hasOverflow && (
+                            <Chip tone="warn">{t("Duration tight warn", { seconds: cue.initialOverflowSec })}</Chip>
+                          )}
+                          {state === "idle" && !hasOverflow && <Chip tone="ok">{t("Duration fit ok")}</Chip>}
                         </div>
-                        {state === "running" && <Chip tone="accent">{t("Redubbing line")}</Chip>}
-                        {state === "done" && <Chip tone="ok">{t("Single line redubbed")}</Chip>}
-                        {state === "idle" && hasOverflow && (
-                          <Chip tone="warn">{t("Duration tight warn", { seconds: cue.initialOverflowSec })}</Chip>
-                        )}
-                        {state === "idle" && !hasOverflow && <Chip tone="ok">{t("Duration fit ok")}</Chip>}
-                      </div>
-                      <p className="caption mono no-margin">{cue.sourceText}</p>
-                      <textarea
-                        aria-label={t("Edit cue line label", { speaker: t(cue.speakerLabelKey) })}
-                        className="cue-textarea"
-                        onChange={(event) => {
-                          const value = event.currentTarget.value;
-                          setCueEdits((current) => ({ ...current, [cue.id]: value }));
-                        }}
-                        onClick={(event) => event.stopPropagation()}
-                        rows={2}
-                        value={cueTextFor(cue)}
-                      />
-                      <div className="between gap-6 wrap">
-                        <span className="caption no-margin">
-                          {hasOverflow ? t("Duration tight hint") : t("Cue click jump hint")}
-                        </span>
-                        <button
-                          className="btn sm ghost"
-                          disabled={state === "running"}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            triggerSingleRedub(cue);
+                        <p className="caption mono no-margin">{cue.sourceText}</p>
+                        <textarea
+                          aria-label={t("Edit cue line label", { speaker: cue.speakerLabel })}
+                          className="cue-textarea"
+                          onChange={(event) => {
+                            const value = event.currentTarget.value;
+                            setCueEdits((current) => ({ ...current, [cue.id]: value }));
+                            if (isJobMode) {
+                              setJobSaved(false);
+                            }
                           }}
-                          type="button"
-                        >
-                          {state === "running" ? t("Redubbing line") : t("Single line redub")}
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
+                          onClick={(event) => event.stopPropagation()}
+                          rows={2}
+                          value={cueTextFor(cue)}
+                        />
+                        <div className="between gap-6 wrap">
+                          <span className="caption no-margin">
+                            {hasOverflow ? t("Duration tight hint") : t("Cue click jump hint")}
+                          </span>
+                          <button
+                            className="btn sm ghost"
+                            disabled={state === "running"}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              triggerSingleRedub(cue);
+                            }}
+                            type="button"
+                          >
+                            {state === "running" ? t("Redubbing line") : t("Single line redub")}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
               </div>
             )}
 
@@ -752,7 +1123,23 @@ export function WatchStudio(props: RenderProps) {
                       onClick={() => setRulesState((s) => ({ ...s, particleRegroup: !s.particleRegroup }))}
                     />
                   </div>
-                  <p className="caption no-margin">{t(sample.ruleSummaryKey)}</p>
+                  <p className="caption no-margin">
+                    {isJobMode
+                      ? (jobLayer1Summary ? t("Layer 1 applied summary", jobLayer1Summary) : "")
+                      : t(sample.ruleSummaryKey)}
+                  </p>
+                  {isJobMode && polishSubtitles && (
+                    <div className="row gap-8 end">
+                      <button
+                        className="btn sm ghost"
+                        disabled={jobCues.length === 0}
+                        onClick={() => void applyLayer1Rules()}
+                        type="button"
+                      >
+                        {t("Apply Layer 1 rules")}
+                      </button>
+                    </div>
+                  )}
                 </section>
 
                 <section className="panel col gap-8">
@@ -796,34 +1183,51 @@ export function WatchStudio(props: RenderProps) {
                       className="input"
                       onChange={(event) => {
                         const value = event.currentTarget.value;
-                        setGlossaryText((current) => ({ ...current, [sample.id]: value }));
+                        setGlossaryText((current) => ({ ...current, [sourceMode]: value }));
                       }}
-                      value={glossaryText[sample.id]}
+                      value={glossaryText[sourceMode]}
                     />
                   </label>
 
                   <div className="row gap-8 wrap end">
-                    {polishApplied[sample.id] && (
+                    {polishApplied[sourceMode] && (
                       <button className="btn sm ghost" onClick={undoContextPolish} type="button">
                         {t("Undo context polish")}
                       </button>
                     )}
-                    <button className="btn sm primary" onClick={handleRunPolish} type="button">
-                      {t("Run context polish")}
+                    <button
+                      className="btn sm primary"
+                      disabled={polishRunning || (isJobMode && jobCues.length === 0)}
+                      onClick={handleRunPolish}
+                      type="button"
+                    >
+                      {polishRunning ? t("Polishing status") : t("Run context polish")}
                     </button>
                   </div>
 
-                  {polishApplied[sample.id] && (
+                  {polishError && (
+                    <section className="panel warn-panel col gap-6">
+                      <p className="caption no-margin">{t("Polish failed fallback", { error: polishError })}</p>
+                    </section>
+                  )}
+
+                  {polishApplied[sourceMode] && (
                     <section className="panel ok-card polish-diff col gap-6">
                       <div className="between">
                         <strong>{t("Polish diff title")}</strong>
                         <Chip tone="ok">{t("Duration fit ok")}</Chip>
                       </div>
                       <span className="caption no-margin">
-                        {t("Polish before prefix")}{prePolishSnapshot[overflowCue.id] ?? t(overflowCue.targetTextKey)}
+                        {t("Polish before prefix")}
+                        {isJobMode
+                          ? (jobPolishDiff?.before ?? "")
+                          : (prePolishSnapshot[overflowCue.id] ?? t(overflowCue.targetTextKey))}
                       </span>
                       <span className="body-strong">
-                        {t("Polish after prefix")}{t(overflowCue.polishedTextKey)}
+                        {t("Polish after prefix")}
+                        {isJobMode
+                          ? (jobPolishDiff?.after ?? "")
+                          : t(overflowCue.polishedTextKey)}
                       </span>
                     </section>
                   )}
@@ -843,7 +1247,7 @@ export function WatchStudio(props: RenderProps) {
             </div>
             <p>{t("Confirm BYOK context polish body")}</p>
             <section className="panel warn-panel upload-confirm-body">
-              <KV k={t("Upload content")} v={t("BYOK text only lines summary", { count: sample.cues.length })} />
+              <KV k={t("Upload content")} v={t("BYOK text only lines summary", { count: displayCues.length })} />
               <KV k={t("Provider")} v={t("OpenAI-compatible Translation API")} />
               <KV k="API key" v="sk-••••••••••••" mono />
             </section>
@@ -855,7 +1259,7 @@ export function WatchStudio(props: RenderProps) {
                 className="btn primary"
                 onClick={() => {
                   setByokConfirmOpen(false);
-                  applyContextPolish();
+                  void applyContextPolish();
                 }}
                 type="button"
               >
@@ -888,6 +1292,8 @@ export function WatchStudio(props: RenderProps) {
                 onClick={() => {
                   setExportFormat("mkv");
                   setExportState("idle");
+                  setExportError(null);
+                  setExportedPath(null);
                 }}
                 type="button"
               >
@@ -903,6 +1309,8 @@ export function WatchStudio(props: RenderProps) {
                 onClick={() => {
                   setExportFormat("mp4");
                   setExportState("idle");
+                  setExportError(null);
+                  setExportedPath(null);
                 }}
                 type="button"
               >
@@ -917,6 +1325,8 @@ export function WatchStudio(props: RenderProps) {
                 onClick={() => {
                   setExportFormat("srt");
                   setExportState("idle");
+                  setExportError(null);
+                  setExportedPath(null);
                 }}
                 type="button"
               >
@@ -927,6 +1337,12 @@ export function WatchStudio(props: RenderProps) {
               </button>
             </div>
 
+            {exportError && (
+              <section className="panel warn-panel col gap-6">
+                <p className="caption no-margin">{t("Export failed error", { error: exportError })}</p>
+              </section>
+            )}
+
             {exportState === "running" && (
               <div className="progress accent">
                 <i style={{ width: "68%" }} />
@@ -935,8 +1351,19 @@ export function WatchStudio(props: RenderProps) {
 
             {exportState === "done" && (
               <section className="panel ok-card col gap-6">
-                <strong>{t("Export complete ready")}</strong>
-                <span className="mono">{exportedName}</span>
+                <div className="between gap-8 wrap">
+                  <strong>{t("Export complete ready")}</strong>
+                  {exportedPath && openMock && (
+                    <button
+                      className="btn sm ghost"
+                      onClick={() => void openMock(parentDir(exportedPath) || exportedPath)}
+                      type="button"
+                    >
+                      {t("Open output folder")}
+                    </button>
+                  )}
+                </div>
+                <span className="mono">{exportedPath ? baseFileName(exportedPath) : exportedName}</span>
               </section>
             )}
 
@@ -946,8 +1373,8 @@ export function WatchStudio(props: RenderProps) {
               </button>
               <button
                 className="btn primary"
-                disabled={exportState === "running"}
-                onClick={startExport}
+                disabled={exportState === "running" || (isJobMode && exportFormat !== "srt" && (!jobVideoPath || !jobSubtitlePath))}
+                onClick={() => void startExport()}
                 type="button"
               >
                 {exportState === "running" ? t("Exporting") : t("Start export")}

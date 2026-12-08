@@ -146,7 +146,7 @@ func (m *Manager) Create(req CreateRequest) (*Job, *fserrors.AppError) {
 
 func supportedJobType(value string) bool {
 	switch value {
-	case "transcribe", "model_install", "translate_srt", "burn_in":
+	case "transcribe", "model_install", "translate_srt", "burn_in", "remux":
 		return true
 	default:
 		return false

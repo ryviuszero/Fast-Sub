@@ -1,4 +1,4 @@
-import type { ConfigViewModel, EnvironmentStatus, FFmpegPackageManager, JobDetail, JobLogEntry, JobSummary, LocalDataCleanupTarget, LocalWeightScanResult, ModelStatus, ProviderStatus } from "../../../shared/contracts/types";
+import type { ConfigViewModel, EnvironmentStatus, FFmpegPackageManager, JobDetail, JobLogEntry, JobSummary, LocalDataCleanupTarget, LocalWeightScanResult, ModelStatus, ProviderStatus, StudioSubtitleCue, SubtitlePolishRequest, SubtitlePolishResult, SubtitleReadResult, SubtitleWriteResult } from "../../../shared/contracts/types";
 
 export type Screen =
   | "setup-check"
@@ -56,6 +56,12 @@ export type RenderProps = {
   activeBatchJobIds: string[];
   activeJob: JobDetail | null;
   completedBatchJobs: JobDetail[];
+  studioJob?: JobDetail | null;
+  openInWatchStudio?: (job?: JobDetail | null) => void;
+  readSubtitleFile?: (path: string) => Promise<SubtitleReadResult | null>;
+  writeSubtitleFile?: (path: string, cues: StudioSubtitleCue[], overwrite?: boolean) => Promise<SubtitleWriteResult | null>;
+  polishSubtitles?: (request: SubtitlePolishRequest) => Promise<SubtitlePolishResult | null>;
+  exportStudioMedia?: (inputVideo: string, subtitlePath: string, format: "mkv" | "mp4") => Promise<JobDetail | null>;
   addFiles: () => Promise<void>;
   addFolder: () => Promise<void>;
   addDroppedFiles: (files: FileList) => void;

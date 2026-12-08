@@ -651,7 +651,17 @@ const zh: Record<string, string> = {
   "Export complete ready": "导出完成（已就绪）",
   "Close": "关闭",
   "Exporting": "正在封装…",
-  "Start export": "开始导出"
+  "Start export": "开始导出",
+  "Source current job": "当前任务",
+  "Save subtitles": "保存字幕",
+  "Subtitles saved": "已保存字幕",
+  "Apply Layer 1 rules": "应用本地规则清理",
+  "Layer 1 applied summary": "已应用：清理 {changed} 条字幕（共 {total} 条）",
+  "Polishing status": "正在语境润色…",
+  "Polish failed fallback": "语境润色失败：{error}",
+  "Export failed error": "导出失败：{error}",
+  "Open output folder": "打开输出文件夹",
+  "No editable cues": "暂无可编辑字幕条目"
 };
 
 const en: Record<string, string> = {
@@ -1268,7 +1278,17 @@ const en: Record<string, string> = {
   "Export complete ready": "Export ready",
   "Close": "Close",
   "Exporting": "Muxing...",
-  "Start export": "Start export"
+  "Start export": "Start export",
+  "Source current job": "Current job",
+  "Save subtitles": "Save subtitles",
+  "Subtitles saved": "Subtitles saved",
+  "Apply Layer 1 rules": "Apply local cleanup",
+  "Layer 1 applied summary": "Applied: updated {changed} cue(s) out of {total}",
+  "Polishing status": "Polishing...",
+  "Polish failed fallback": "Context polish failed: {error}",
+  "Export failed error": "Export failed: {error}",
+  "Open output folder": "Open output folder",
+  "No editable cues": "No editable subtitle cues found"
 };
 
 const runtimeText: Record<Locale, Record<string, string>> = {
@@ -1292,6 +1312,7 @@ const runtimeText: Record<Locale, Record<string, string>> = {
     "正在检查文件": "Checking file",
     "正在生成文件": "Generating file",
     "正在烧录字幕": "Burning subtitles",
+    "正在无损封装": "Remuxing lossless container",
     "正在翻译字幕": "Translating subtitles",
     "正在准备模型": "Preparing model",
     "正在下载模型": "Downloading model",

@@ -17,6 +17,11 @@ import type {
   MockScenario,
   ModelStatus,
   ProviderStatus,
+  StudioSubtitleCue,
+  SubtitlePolishRequest,
+  SubtitlePolishResult,
+  SubtitleReadResult,
+  SubtitleWriteResult,
   UiError
 } from "../../../shared/contracts/types";
 import { redactSecretText } from "../../../shared/privacy/redaction";
@@ -57,6 +62,9 @@ function titleForRequest(request: CreateJobRequest, file: string): string {
   if (request.type === "burn_in") {
     return base.replace(/\.[^.]+$/, ".burned.mp4");
   }
+  if (request.type === "remux") {
+    return base.replace(/\.[^.]+$/, `.dubbed.${request.remuxFormat ?? "mkv"}`);
+  }
   if (request.outputType === "translated_srt") {
     return base.replace(/\.[^.]+$/, `.translated.${request.outputFormat}`);
   }
@@ -84,9 +92,27 @@ function modelNameForRequest(request: CreateJobRequest): string {
   return request.modelId;
 }
 
+function joinMockPath(directory: string, name: string): string {
+  if (!directory) {
+    return name;
+  }
+  const sep = directory.includes("/") && !directory.includes("\\") ? "/" : "\\";
+  return `${directory.replace(/[\\/]+$/, "")}${sep}${name}`;
+}
+
 function mockResultForJob(job: JobDetail): JobResult {
+  if (job.type === "remux") {
+    const outPath = joinMockPath(job.outputDirectory, job.title);
+    return {
+      subtitlePath: outPath,
+      outputFolder: job.outputDirectory,
+      summary: "已完成无损封装",
+      durationLabel: "00:02",
+      language: job.language ?? "zh"
+    };
+  }
   return {
-    subtitlePath: `${job.outputDirectory}\\${job.title.replace(/\.[^.]+$/, "")}.srt`,
+    subtitlePath: joinMockPath(job.outputDirectory, `${job.title.replace(/\.[^.]+$/, "")}.srt`),
     outputFolder: job.outputDirectory,
     summary: "已生成 mock 字幕",
     durationLabel: "00:48",
@@ -407,6 +433,45 @@ export class MockFastSubClient implements FastSubClient {
     return { scannedRoots: [], matches: [], reusedCount: 0, savedBytes: 0 };
   }
 
+  async readSubtitleFile(path: string): Promise<SubtitleReadResult> {
+    return {
+      path,
+      raw: "1\n00:00:01,000 --> 00:00:04,500\nThank you for watching!\n\n2\n00:00:05,000 --> 00:00:09,000\n人心这种东西，就算活一千年也搞不懂。\n",
+      cues: [
+        { index: 1, timing: "00:00:01,000 --> 00:00:04,500", startSec: 1, endSec: 4.5, text: "Thank you for watching!" },
+        { index: 2, timing: "00:00:05,000 --> 00:00:09,000", startSec: 5, endSec: 9, text: "人心这种东西，就算活一千年也搞不懂。" }
+      ],
+      durationSec: 9
+    };
+  }
+
+  async writeSubtitleFile(path: string, cues: StudioSubtitleCue[], _overwrite = true): Promise<SubtitleWriteResult> {
+    const content = cues.map((cue, idx) => `${idx + 1}\n${cue.timing || "00:00:00,000 --> 00:00:02,000"}\n${cue.text}`).join("\n\n");
+    return {
+      path,
+      segments: cues.filter((cue) => cue.text.trim() !== "").length,
+      bytesWritten: content.length
+    };
+  }
+
+  async polishSubtitles(request: SubtitlePolishRequest): Promise<SubtitlePolishResult> {
+    const polished = request.cues.map((cue) => {
+      const before = cue.text.trim();
+      if (request.mode === "local_rules") {
+        const after = /^thank you for watching!?$/i.test(before) ? "" : before.replace(/!!+$/g, "!");
+        return { index: cue.index, before, after, changed: after !== before };
+      }
+      const after = before === "" ? "" : before.includes("搞不懂") ? "人心这种事，活上千年也摸不透啊。" : `${before}（${request.preset}）`;
+      return { index: cue.index, before, after, changed: after !== before };
+    });
+    return {
+      mode: request.mode,
+      preset: request.preset,
+      polished,
+      warnings: []
+    };
+  }
+
   async listProviders(): Promise<ProviderStatus[]> {
     return clone(this.providers);
   }
@@ -435,7 +500,7 @@ export class MockFastSubClient implements FastSubClient {
     const id = `mock-${this.sequence++}`;
     const file = request.inputPaths[0] ?? mockPaths.spaced;
     const providerName = provider?.name ?? (request.type === "translate_srt" ? "本地 NLLB 翻译" : "本地 Faster Whisper");
-    const instantToolJob = request.type === "translate_srt" || request.type === "burn_in";
+    const instantToolJob = request.type === "translate_srt" || request.type === "burn_in" || request.type === "remux";
     const title = titleForRequest(request, file);
     const job = createSeedJob({
       id,
@@ -453,7 +518,7 @@ export class MockFastSubClient implements FastSubClient {
       progressPercent: instantToolJob ? 100 : 0,
       stageLabel: instantToolJob ? "已完成" : "等待中",
       result: instantToolJob ? {
-        subtitlePath: request.outputPath ?? `${request.outputDirectory}\\${title}`,
+        subtitlePath: request.outputPath ?? joinMockPath(request.outputDirectory, title),
         outputFolder: (request.outputPath ?? request.outputDirectory).replace(/[\\/][^\\/]*$/, ""),
         summary: "mock 工具任务已完成",
         durationLabel: "00:03",

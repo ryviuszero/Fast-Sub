@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { ConfigViewModel, CreateJobRequest, FFmpegPackageManager, FolderScanOptions, JobEvent, JobEventHandlers, LocalDataCleanupTarget } from "../shared/contracts/types";
+import type { ConfigViewModel, CreateJobRequest, FFmpegPackageManager, FolderScanOptions, JobEvent, JobEventHandlers, LocalDataCleanupTarget, StudioSubtitleCue, SubtitlePolishRequest } from "../shared/contracts/types";
 
 type SecuritySnapshot = {
   contextIsolation: boolean;
@@ -48,6 +48,9 @@ const clientApi = {
   verifyModel: (modelId: string) => ipcRenderer.invoke("fast-sub-client:verify-model", modelId),
   removeModel: (modelId: string) => ipcRenderer.invoke("fast-sub-client:remove-model", modelId),
   scanLocalWeights: (apply = true) => ipcRenderer.invoke("fast-sub-client:scan-local-weights", apply),
+  readSubtitleFile: (path: string) => ipcRenderer.invoke("fast-sub-client:read-subtitle-file", path),
+  writeSubtitleFile: (path: string, cues: StudioSubtitleCue[], overwrite = true) => ipcRenderer.invoke("fast-sub-client:write-subtitle-file", path, cues, overwrite),
+  polishSubtitles: (request: SubtitlePolishRequest) => ipcRenderer.invoke("fast-sub-client:polish-subtitles", request),
   listProviders: () => ipcRenderer.invoke("fast-sub-client:list-providers"),
   testProvider: (providerId: string, mode: "static" | "live") => ipcRenderer.invoke("fast-sub-client:test-provider", providerId, mode),
   createJob: (request: CreateJobRequest) => ipcRenderer.invoke("fast-sub-client:create-job", request),

@@ -501,6 +501,8 @@ function generatingCopy(job: JobDetail | null, t: (key: string) => string): { ba
   switch (job?.type) {
     case "burn_in":
       return { badge: t("Burning"), title: t("Burning subtitles title"), stage: t("Burning subtitles stage") };
+    case "remux":
+      return { badge: t("Lossless export action"), title: t("Lossless export title"), stage: t("Exporting") };
     case "translate_srt":
       return { badge: t("Translating"), title: t("Translating subtitles title"), stage: t("Translating subtitles stage") };
     case "model_install":
@@ -562,7 +564,7 @@ function clampProgress(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-export function MainDone({ activeJob, completedBatchJobs, completionReturnScreen, openMock, setScreen }: RenderProps) {
+export function MainDone({ activeJob, completedBatchJobs, completionReturnScreen, openInWatchStudio, openMock, setScreen }: RenderProps) {
   const t = useT();
   const rt = useRuntimeText();
   const completedJobs = completedBatchJobs.length > 0 ? completedBatchJobs : activeJob ? [activeJob] : [];
@@ -588,7 +590,7 @@ export function MainDone({ activeJob, completedBatchJobs, completionReturnScreen
         <SettingsEntry onClick={() => setScreen("settings-general")} />
         <div className="row gap-8">
           <button className="btn ghost" onClick={() => setScreen("queue-list")}>{t("View all history")}</button>
-          <button className="btn" onClick={() => setScreen("studio-watch")} type="button">{t("Open in watch studio")}</button>
+          <button className="btn" onClick={() => openInWatchStudio ? openInWatchStudio(completedJobs[0] ?? null) : setScreen("studio-watch")} type="button">{t("Open in watch studio")}</button>
           <button className="btn primary" onClick={() => setScreen(completionReturnScreen)}>{t("Add more")}</button>
         </div>
       </div>
@@ -605,7 +607,7 @@ function subtitleOutputPath(job: RenderProps["activeJob"]): string {
   if (repairedPath !== path) {
     return repairedPath;
   }
-  if (isSubtitlePath(path) || job.type === "burn_in" || job.type === "model_install") {
+  if (isSubtitlePath(path) || job.type === "burn_in" || job.type === "remux" || job.type === "model_install") {
     return path;
   }
   const input = job.inputPaths[0] || job.currentFile || job.title;
@@ -632,8 +634,8 @@ function repairCorruptSubtitlePath(path: string, job: RenderProps["activeJob"]):
     return path;
   }
   const stem = baseName(input).replace(/\.[^.\\/]+$/, "");
-  const ext = extensionName(path) || (job.type === "burn_in" ? ".mp4" : ".srt");
-  const suffix = job.type === "burn_in" ? ".burned" : job.type === "translate_srt" ? ".translated" : "";
+  const ext = extensionName(path) || (job.type === "burn_in" ? ".mp4" : job.type === "remux" ? ".mkv" : ".srt");
+  const suffix = job.type === "burn_in" ? ".burned" : job.type === "remux" ? ".dubbed" : job.type === "translate_srt" ? ".translated" : "";
   const sep = directory.includes("/") && !directory.includes("\\") ? "/" : "\\";
   return `${directory}${sep}${stem}${suffix}${ext}`;
 }

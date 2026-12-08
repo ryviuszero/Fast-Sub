@@ -2,18 +2,17 @@
 
 Fast Sub is evolving from a local-first subtitle workbench (`0.13.x`) into a personal Drop-to-Run watch & cross-lingual dubbing studio (`v2`). Detailed specs live in `dev-docs/`.
 
-## Current (`0.13.2` Baseline)
+## Current (`0.14` on `master`)
 
-- Electron desktop app backed by the Go local daemon and native `whisper.cpp` / Python workers.
-- Detect-only FFmpeg / FFprobe discovery with custom directory picker and bundled Windows `aria2c`.
-- Out-of-ASAR Node helper for keyless Bing / Google short-subtitle web translation.
-- Mock-First v2 UI preview (`WatchStudio`, 3-step onboarding + Capability Packs, Context Polish UI) ready on `feat/ui-v2-watch-studio`.
+- Electron desktop app backed by the pure Go local daemon (`fast-sub-go`) and native `whisper.cpp` / isolated `uv` workers.
+- Native Go translation engine (`OpenAI`-compatible BYOK and local `Ollama` batching, plus out-of-ASAR web translation helper) with explicit upload confirmation.
+- Slim model manager (`16.2`): 8-stream SHA-256 segmented downloads with HuggingFace / ModelScope mirrors, hardware/VRAM fit probe, and hardlink zero-copy local weight reuse.
+- Detect-only FFmpeg / FFprobe discovery with custom directory picker and pure Go `ffmpeg -c:v copy` lossless `.mkv` / `.mp4` remuxing.
+- WatchStudio + Context Post-Processing (`16.3`): real `.srt` read/edit/save endpoints, Layer 1 offline cleanup rules, Layer 2 `Ollama` / BYOK context polish with diff preview, lossless export, and sample presets.
 
-## Next (Round 16 Execution Units)
+## Next (Phase 4 · Unit 16.4)
 
-- **16.2 Slim Runtime & Model Store**: On-demand `uv` isolated AI workers, 8-stream SHA-256 segmented downloads with HF/ModelScope mirrors, VRAM fit probe, and hardlink weight reuse.
-- **16.3 Context Post-Processing**: Layer 1 offline subtitle cleanup rules + Layer 2 local `Ollama` / BYOK OpenAI-compatible context batching with glossary & timing constraints.
-- **16.4 Serial Dubbing Pipeline**: `BSRoformer` vocal/BGM split + cross-lingual voice cloning (`IndexTTS-2.5` / `CosyVoice 3` / `Seed-VC`), single-line re-dub, and `ffmpeg -c:v copy` lossless MKV export.
+- **16.4 Serial Dubbing Pipeline**: Isolated `uv` dubbing workers (`BSRoformer` vocal/BGM separation + cross-lingual voice cloning via `IndexTTS-2.5` / `CosyVoice 3` / `Seed-VC`), single-line re-dub regeneration, and mixed A/B dub + BGM track rendering inside WatchStudio.
 
 ## Later
 

@@ -84,6 +84,11 @@ export function registerFastSubClientIpc(): void {
   handle("fast-sub-client:verify-model", (_event, modelId: unknown) => client.verifyModel(String(modelId)));
   handle("fast-sub-client:remove-model", (_event, modelId: unknown) => client.removeModel(String(modelId)));
   handle("fast-sub-client:scan-local-weights", (_event, apply?: unknown) => client.scanLocalWeights(apply === undefined ? true : Boolean(apply)));
+  handle("fast-sub-client:read-subtitle-file", (_event, path: unknown) => client.readSubtitleFile(String(path)));
+  handle("fast-sub-client:write-subtitle-file", (_event, path: unknown, cues: unknown, overwrite?: unknown) =>
+    client.writeSubtitleFile(String(path), Array.isArray(cues) ? cues : [], overwrite === undefined ? true : Boolean(overwrite))
+  );
+  handle("fast-sub-client:polish-subtitles", (_event, req: unknown) => client.polishSubtitles(req as Parameters<typeof client.polishSubtitles>[0]));
   handle("fast-sub-client:list-providers", () => client.listProviders());
   handle("fast-sub-client:test-provider", (_event, providerId: unknown, mode: unknown) => client.testProvider(String(providerId), mode === "live" ? "live" : "static"));
   handle("fast-sub-client:create-job", (_event, request: unknown) => client.createJob(request as CreateJobRequest));
