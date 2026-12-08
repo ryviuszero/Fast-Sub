@@ -28,7 +28,10 @@ export const defaultConfig: ConfigViewModel = {
   openAIBaseUrl: "https://api.openai.com/v1",
   openAIModel: "",
   openAIUploadFormat: "wav",
-  apiKeyStatus: "missing"
+  apiKeyStatus: "missing",
+  dubbingMode: "subtitle_only",
+  contextPolishMode: "local_rules",
+  contextPolishPreset: "natural"
 };
 
 export const disconnectedError: UiError = {
@@ -46,6 +49,7 @@ export const baseEnvironment: EnvironmentStatus = {
   arch: "x64",
   memory: "16 GB 可用",
   disk: "240 GB 可用",
+  gpuSummary: "RTX 4060 · 8 GB VRAM",
   localTranscriptionReady: true,
   localTranslationReady: true,
   ffmpegReady: true,
@@ -75,12 +79,17 @@ export const baseEnvironment: EnvironmentStatus = {
 };
 
 export const baseModels: ModelStatus[] = [
-  { id: "whisper-base", name: "Whisper Base", kind: "asr", state: "ready", sizeLabel: "约 141 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], defaultFor: ["local-faster-whisper"], requiredForMainFlow: false },
-  { id: "whisper-small", name: "Whisper Small", kind: "asr", state: "ready", sizeLabel: "约 464 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], requiredForMainFlow: true },
-  { id: "whisper-large-v3-turbo", name: "Whisper Large v3 Turbo", kind: "asr", state: "missing", sizeLabel: "约 1547 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], requiredForMainFlow: false },
-  { id: "whispercpp-base", name: "Whisper Base GGML for whisper.cpp", kind: "asr", state: "ready", sizeLabel: "约 141 MB", backend: "whisper.cpp", compatibleProviders: ["local-whisper-cpp"], defaultFor: ["local-whisper-cpp"], requiredForMainFlow: false },
-  { id: "whispercpp-small", name: "Whisper Small GGML for whisper.cpp", kind: "asr", state: "missing", sizeLabel: "约 465 MB", backend: "whisper.cpp", compatibleProviders: ["local-whisper-cpp"], requiredForMainFlow: false },
-  { id: "nllb-200-distilled-600m-ct2-int8", name: "NLLB-200 Distilled 600M CTranslate2 INT8", kind: "translation", state: "ready", sizeLabel: "约 601 MB", backend: "nllb-ct2", compatibleProviders: ["local-nllb-ct2"], defaultFor: ["local-nllb-ct2"], requiredForMainFlow: false }
+  { id: "whisper-base", name: "Whisper Base", kind: "asr", state: "ready", sizeLabel: "约 141 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], defaultFor: ["local-faster-whisper"], vramHint: "~0.6 GB VRAM", vramFit: "smooth", sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false },
+  { id: "whisper-small", name: "Whisper Small", kind: "asr", state: "ready", sizeLabel: "约 464 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], vramHint: "~1.1 GB VRAM", vramFit: "smooth", packIds: ["pack-subtitle-base"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: true },
+  { id: "whisper-large-v3-turbo", name: "Whisper Large v3 Turbo", kind: "asr", state: "missing", sizeLabel: "约 1547 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], vramHint: "~3.2 GB VRAM", vramFit: "smooth", packIds: ["pack-drama-dub"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false },
+  { id: "whispercpp-base", name: "Whisper Base GGML for whisper.cpp", kind: "asr", state: "ready", sizeLabel: "约 141 MB", backend: "whisper.cpp", compatibleProviders: ["local-whisper-cpp"], defaultFor: ["local-whisper-cpp"], vramHint: "~0.5 GB RAM", vramFit: "smooth", sourceHint: "HF · 8-way", requiredForMainFlow: false },
+  { id: "whispercpp-small", name: "Whisper Small GGML for whisper.cpp", kind: "asr", state: "missing", sizeLabel: "约 465 MB", backend: "whisper.cpp", compatibleProviders: ["local-whisper-cpp"], vramHint: "~0.9 GB RAM", vramFit: "smooth", sourceHint: "HF · 8-way", requiredForMainFlow: false },
+  { id: "nllb-200-distilled-600m-ct2-int8", name: "NLLB-200 Distilled 600M CTranslate2 INT8", kind: "translation", state: "ready", sizeLabel: "约 601 MB", backend: "nllb-ct2", compatibleProviders: ["local-nllb-ct2"], defaultFor: ["local-nllb-ct2"], vramHint: "~0.9 GB VRAM", vramFit: "smooth", packIds: ["pack-subtitle-base"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false },
+  { id: "anime-whisper-ct2-int8", name: "Anime Whisper CT2 INT8", kind: "asr", state: "missing", sizeLabel: "约 680 MB", backend: "faster-whisper", compatibleProviders: ["local-faster-whisper"], vramHint: "~1.4 GB VRAM", vramFit: "smooth", packIds: ["pack-anime-dub"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false },
+  { id: "bsroformer-vocals", name: "BSRoformer Vocals & BGM", kind: "separation", state: "ready", sizeLabel: "约 340 MB", backend: "uv-isolated", vramHint: "~1.6 GB VRAM", vramFit: "smooth", packIds: ["pack-anime-dub", "pack-drama-dub"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false },
+  { id: "indextts-2.5", name: "IndexTTS-2.5", kind: "dubbing", state: "ready", sizeLabel: "约 1.8 GB", backend: "uv-isolated", vramHint: "~3.6 GB VRAM", vramFit: "smooth", packIds: ["pack-anime-dub", "pack-drama-dub"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false },
+  { id: "fun-cosyvoice-3", name: "Fun-CosyVoice 3.0", kind: "dubbing", state: "missing", sizeLabel: "约 2.1 GB", backend: "uv-isolated", vramHint: "~4.2 GB VRAM", vramFit: "smooth", packIds: ["pack-drama-dub"], sourceHint: "ModelScope / HF · 8-way", requiredForMainFlow: false },
+  { id: "seed-vc-zero-shot", name: "Seed-VC Zero-Shot", kind: "dubbing", state: "missing", sizeLabel: "约 920 MB", backend: "uv-isolated", vramHint: "~5.8 GB VRAM", vramFit: "tight", packIds: ["pack-anime-dub"], sourceHint: "HF / ModelScope · 8-way", requiredForMainFlow: false }
 ];
 
 export const baseProviders: ProviderStatus[] = [

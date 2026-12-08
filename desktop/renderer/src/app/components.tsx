@@ -20,6 +20,7 @@ export function AppMenu({ canGoBack, canGoForward, onBack, onForward, onNavigate
         <button className="menu-label" type="button">{t("Window")}</button>
         <div className="menu-panel" role="menu">
           <button role="menuitem" onClick={() => onNavigate("main-empty")}>{t("Generate subtitles")}</button>
+          <button role="menuitem" onClick={() => onNavigate("studio-watch")}>{t("Watch studio")}</button>
           <button role="menuitem" onClick={() => onNavigate("tool-translate")}>{t("Translate SRT")}</button>
           <button role="menuitem" onClick={() => onNavigate("tool-burn-in")}>{t("Burn-in subtitles")}</button>
         </div>

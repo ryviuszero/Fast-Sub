@@ -1,5 +1,5 @@
 export type HealthStatus = "ok" | "degraded" | "disconnected";
-export type ModelKind = "asr" | "translation";
+export type ModelKind = "asr" | "translation" | "dubbing" | "separation";
 export type ModelState = "ready" | "missing" | "installing" | "failed" | "verifying";
 export type ProviderKind = "local" | "web" | "api" | "native";
 export type ProviderCapability = "stt" | "translation";
@@ -54,6 +54,7 @@ export interface EnvironmentStatus {
   arch: string;
   memory: string;
   disk: string;
+  gpuSummary?: string;
   localTranscriptionReady: boolean;
   localTranslationReady: boolean;
   ffmpegReady: boolean;
@@ -105,6 +106,10 @@ export interface ModelStatus {
   compatibleProviders?: string[];
   defaultFor?: string[];
   recommendation?: string;
+  vramHint?: string;
+  vramFit?: "smooth" | "tight" | "cpu_only";
+  packIds?: string[];
+  sourceHint?: string;
   progressPercent?: number;
   installJobId?: string;
   requiredForMainFlow: boolean;
@@ -155,6 +160,9 @@ export interface ConfigViewModel {
   openAIUploadFormat?: "wav" | "mp3" | "m4a";
   apiKeyStatus?: "missing" | "configured" | "unknown";
   apiProviderConfigs?: Record<string, ApiProviderConfigViewModel>;
+  dubbingMode?: "subtitle_only" | "voice_over" | "full_dub";
+  contextPolishMode?: "off" | "local_rules" | "local_ollama" | "api_byok";
+  contextPolishPreset?: "natural" | "anime" | "dub_compact";
 }
 
 export interface ApiProviderConfigViewModel {

@@ -1987,3 +1987,110 @@ describe("Fast Sub renderer flow", () => {
     confirm.mockRestore();
   });
 });
+
+describe("Fast Sub v2 studio, model packs, and context polish", () => {
+  async function enterSetupDone() {
+    const enterButton = await screen.findByRole("button", { name: "进入主界面" });
+    await waitFor(() => expect(enterButton).toBeEnabled());
+    fireEvent.click(enterButton);
+    await screen.findByRole("heading", { name: "准备就绪" });
+  }
+
+  it("renders Capability Packs on SetupDone and enters WatchStudio from the sample button", async () => {
+    render(<App />);
+    await enterSetupDone();
+    expect(screen.getByText("字幕基础包")).toBeInTheDocument();
+    expect(screen.getByText("日漫双语配音包")).toBeInTheDocument();
+    expect(screen.getByText("影视声线克隆包")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "试看原声 vs 配音样例" }));
+    expect(await screen.findByText("ep04_frieren_sample.mkv")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "压低原声配音" })).toHaveClass("on");
+  });
+
+  it("exposes 3-way processing mode switcher on MainEmpty and routes into WatchStudio", async () => {
+    const patches: Partial<ConfigViewModel>[] = [];
+    class ModeCaptureClient extends MockFastSubClient {
+      override async updateConfig(patch: Partial<ConfigViewModel>): Promise<ConfigViewModel> {
+        patches.push(patch);
+        return super.updateConfig(patch);
+      }
+    }
+    window.localStorage.setItem("fast-sub:onboarding-complete", "1");
+    render(<App client={new ModeCaptureClient("setupReady")} />);
+    expect(await screen.findByRole("heading", { name: "拖拽视频到这里" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "仅字幕" })).toHaveClass("on");
+    fireEvent.click(screen.getByRole("button", { name: "全克隆配音" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "全克隆配音" })).toHaveClass("on"));
+    expect(patches.some((patch) => patch.dubbingMode === "full_dub")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /配音试看台/ }));
+    expect(await screen.findByText("ep04_frieren_sample.mkv")).toBeInTheDocument();
+  });
+
+  it("supports A/B track compare, single-line re-dub, BYOK confirmation polish, and lossless MKV export in WatchStudio", async () => {
+    window.localStorage.setItem("fast-sub:onboarding-complete", "1");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /配音试看台/ }));
+    expect(await screen.findByText("ep04_frieren_sample.mkv")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "原声" }));
+    expect(screen.getByText("正在试听原片原声")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "全克隆配音" }));
+    expect(screen.getByText(/BGM \/ 环境音保留/)).toBeInTheDocument();
+
+    const cueInputs = screen.getAllByRole("textbox", { name: /编辑 .* 台词/ });
+    fireEvent.change(cueInputs[2], { target: { value: "真是的，你们小队净爱说奇怪的话。" } });
+    expect(document.querySelector(".studio-caption-target")).toHaveTextContent("真是的，你们小队净爱说奇怪的话。");
+
+    const redubButtons = screen.getAllByRole("button", { name: "↻ 单句重配" });
+    fireEvent.click(redubButtons[2]);
+    await waitFor(() => expect(screen.getByText("已单句重配")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "语境润色" }));
+    expect(screen.getByText("Layer 1 · 本地规则清理")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "BYOK API" }));
+    fireEvent.click(screen.getByRole("button", { name: "运行语境润色" }));
+    expect(await screen.findByRole("heading", { name: "确认发送字幕文本至 BYOK API" })).toBeInTheDocument();
+    expect(screen.getByText("仅 4 句字幕文本（不含视频/音频）")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "确认并润色" }));
+    expect(await screen.findByText("语境润色前后对比")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "无损封装导出" }));
+    expect(await screen.findByRole("heading", { name: "无损封装导出" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "开始导出" }));
+    await waitFor(() => expect(screen.getByText("导出完成（已就绪）")).toBeInTheDocument());
+    expect(screen.getByText("ep04_frieren_sample.dubbed.mkv")).toBeInTheDocument();
+  });
+
+  it("shows VRAM fit header, local directory scan, packs, and voice clone models in SettingsModels", async () => {
+    window.localStorage.setItem("fast-sub:onboarding-complete", "1");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: /模型管理/ }));
+    expect(await screen.findByText(/RTX 4060 · 8 GB VRAM/)).toBeInTheDocument();
+    expect(screen.getByText("字幕基础包")).toBeInTheDocument();
+    expect(screen.getByText("IndexTTS-2.5")).toBeInTheDocument();
+    expect(screen.getByText("BSRoformer Vocals & BGM")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "扫描本地目录复用" }));
+    expect(screen.getByText(/支持通过硬链接零拷贝复用已有/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "安装整包" }).length).toBeGreaterThan(0);
+  });
+
+  it("renders WatchStudio and Model Packs cleanly in English with no leaked Chinese strings", async () => {
+    window.localStorage.setItem("fast-sub:onboarding-complete", "1");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    fireEvent.click(screen.getByRole("button", { name: /Models/ }));
+    expect(await screen.findByText("Capability Packs")).toBeInTheDocument();
+    expect(screen.getByText("Anime Dubbing Pack")).toBeInTheDocument();
+    expect(screen.queryByText(/能力包快选|日漫双语配音包|扫描本地目录复用/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Watch studio" }));
+    expect(await screen.findByRole("button", { name: "Lossless Export" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Drama Sample (EN)" }));
+    expect(await screen.findByText("severance_s02_clip.mkv")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Context Polish" })).toBeInTheDocument();
+    expect(document.querySelector(".studio-shell")?.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
+  });
+});
+

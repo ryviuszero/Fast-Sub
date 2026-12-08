@@ -19,6 +19,7 @@ export type Screen =
   | "settings-providers"
   | "settings-diagnostics"
   | "settings-benchmark"
+  | "studio-watch"
   | "tool-translate"
   | "tool-burn-in";
 

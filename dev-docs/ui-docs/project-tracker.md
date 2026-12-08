@@ -4,17 +4,21 @@
 
 ## 当前阶段
 
+- Round 16 Desktop UI v2 Mock-First Upgrade（本地个人观影 / 跨语种配音工作台与能力包商店）已在 `desktop/` 完成 mock-first 升级并更新 `fastsub_v2_prototype.html` 单文件交互预览：严格沿用 `styles.css` 与 `ui-context.md` 的暖纸墨线桌面视觉语言（`#fbfaf6` / `#f3f0e8` / `#1f1d1a`），保留全部既有页面与测试契约，新增 3 步引导 + Capability Packs 快选、主页 3 档处理模式（仅字幕 / 压低原声配音 / 全克隆配音）、70/30 `WatchStudio` 原声 vs 配音对比台（单句重配、角色参考干声与音色映射、Layer 1 本地规则 + Layer 2 Ollama/BYOK 语境润色强确认弹窗、MKV `-c:v copy` 无损导出）以及 `Model Store` 显存适配/本地硬链接复用扫描。
 - Round 13 Electron Productization And Release Readiness 已按 13.1 -> 13.7 完成 Windows x64 可自动/本机可验证部分；第三方 license 明细、干净 model store 首启双模型安装复测、Windows unsigned version resource 决策、GPU 长任务取消 smoke、翻译批处理 blocker 修复、翻译模型失败降级 smoke、Secret storage 保存/替换/删除 smoke、最终自动验证基线、最新 installer/portable 复测和截图/E2E baseline 已完成。macOS arm64 dmg 已在 macOS arm64 release machine 上生成并通过 packaged runtime smoke、macOS FFmpeg/FFprobe 首装 smoke、内置 whisper.cpp runtime smoke、codesign verify 和 DMG mount check；剩余 blocker 是正式 Developer ID 签名/公证/Gatekeeper 和真实长任务退出/取消清理 smoke。
 - Round 14 无 API Key 网页翻译恢复已在分支 `codex/web-translation-dependency-risk` 按 14.1 -> 14.8 完成 Windows x64 可验证范围：packaged desktop 通过 ASAR 外 JS helper 恢复 `web-bing` / `web-google` 无 API key 短 SRT 翻译，不恢复 Python `translators` / `js2py` 依赖链。macOS arm64 packaged web translation smoke 仍需在 macOS release machine 上执行并记录。Round 14 spec 见 `dev-docs/iterations/round14-web-translation-js-helper.md`。
 - Round 15 本机依赖可用性与 FFmpeg 配置体验已完成方案细化，spec 见 `dev-docs/iterations/round15-native-dependency-readiness.md`。本轮处理公开发布后用户反馈的 FFmpeg / FFprobe / aria2 安装体验：环境检测不再自动下载，Windows packaged app 支持自定义 FFmpeg 目录和系统 PATH 同目录探测，缺 FFmpeg 不阻塞进入主界面，只在转写/烧录任务启动前阻断并提供恢复动作；aria2 计划改为 Windows 包内置下载加速器。
 
 ## 当前目标
 
+- Round 16（Mock-First UI）：先在保持 `FastSubClient` / `DaemonFastSubClient` 契约和既有桌面功能完全兼容的前提下完成 Watch Studio、Capability Packs 与 Context Polish 界面升级和回归测试，待桌面端交互确认后再对接 Go daemon / uv isolated workers。
 - Round 13 只承接产品化和发布准备：打包形态、安装包/便携包 smoke、打包后 daemon lifecycle、诊断 polish、隐私/redaction 验证、真实外部 Provider smoke、真实文件路径/GPU/超时场景验证，以及可重复执行的发布检查清单。Round 13 不再新增核心业务能力或改变 daemon/UI 主 contract。
 - Round 14 只承接无 key 网页翻译恢复：保留 `web-bing` / `web-google` provider id，优先保证 packaged desktop 下载即用；不恢复 Python `web-translate` extra，不新增官方 API Provider，不让 renderer 直接调用网页翻译 package。
 - Round 15 只承接本机依赖可用性和用户恢复流程：拆分检测与安装，支持 FFmpeg / FFprobe 自定义目录和系统 PATH 来源，内置 aria2 作为下载加速器，并把缺 FFmpeg 的阻断点移动到真正需要媒体处理的任务启动前。Round 15 不打包 FFmpeg / FFprobe，不改变模型分发策略，也不改变 daemon job API 的媒体处理语义。
 
 ## 完成的
+
+- Round 16 Mock-First UI Upgrade：扩展 `desktop/shared/contracts/types.ts`（新增可选 `dubbing` / `separation` 模型类型、`gpuSummary`、`vramHint` / `vramFit` / `packIds` / `sourceHint`、`dubbingMode` / `contextPolishMode` / `contextPolishPreset`）；新增 `desktop/renderer/src/app/packs.ts` 与 `desktop/renderer/src/app/screens/studio.tsx`（`WatchStudio`）；升级 `setup.tsx`、`main.tsx`、`settings.tsx`、`components.tsx`、`renderScreen.tsx`、`i18n.tsx`、`styles.css` 与 `MockFastSubClient` / `mockFixtures`；新增 5 项 Vitest 交互及双语测试并通过 `npm run typecheck`、`npm test`、`npm run build`。
 
 - Round 15 15.1 / 15.2 / 15.4 / 15.5 首轮实现：已扩展 `EnvironmentStatus.nativeDependencies`、`FastSubClient`、preload IPC 和 mock/daemon client contract；`getEnvironmentStatus()` 改为 detect-only，不再触发 FFmpeg / FFprobe / aria2 下载。Electron main 新增 FFmpeg / FFprobe pair resolver，按自定义目录、app 私有目录、系统 PATH 同目录、macOS 已知目录顺序检测，并要求二者同目录且均可运行；自定义目录由 main process 持久化到 userData 桌面 runtime 配置，损坏配置会备份为 `.broken`。packaged daemon 启动只注入已验证的 `FAST_SUB_FFMPEG_BIN_DIR`。首次启动页不再因 FFmpeg 缺失阻止进入主界面；主界面显示非阻塞 warning；`transcribe` / `burn_in` 创建 job 前会执行 FFmpeg gate，`translate_srt`、模型安装和 Provider 检查不走该 gate。aria2 运行时自动下载已从普通路径移除，缺 aria2 时回退普通 HTTPS；bundled aria2 仍按 license gate 处理，未完成前不得发布包含 bundled aria2 的正式 artifact。
 - Round 15 15.7 packaged native dependency smoke 更新：`npm run smoke:native-deps` 默认矩阵改为离线 detect-only 场景，覆盖 `ffmpeg-missing`、`ffmpeg-custom`、`ffmpeg-app-private`、`ffmpeg-system-path` 和 `whisper-cpp`。FFmpeg 场景使用本地 fake binary pair 和隔离 userData/受控 PATH，不访问真实网络、不下载 FFmpeg/aria2，并断言 detect-only 场景不会创建 staging、zip、source 或 download manifest artifact。Windows PATH pair 探测改为 main process 内部扫描 PATH 目录，不再依赖 `where.exe`。验证已通过：`cd desktop && npm run package:dir`、`cd desktop && npm run smoke:native-deps`。真实 FFmpeg 下载 smoke 仅保留为显式 `ffmpeg-install` 场景，供手动 release validation 使用。

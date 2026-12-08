@@ -349,7 +349,13 @@ export class MockFastSubClient implements FastSubClient {
       currentFile: model.name,
       inputPaths: [],
       outputDirectory: "Fast Sub 模型目录",
-      providerName: model.kind === "translation" ? "本地翻译模型" : "本地转写模型",
+      providerName: model.kind === "translation"
+        ? "本地翻译模型"
+        : model.kind === "dubbing"
+          ? "本地配音模型"
+          : model.kind === "separation"
+            ? "人声分离模型"
+            : "本地转写模型",
       modelName: model.name,
       status: failed ? "failed" : installing ? "queued" : "succeeded",
       statusLabel: failed ? "已失败" : installing ? "等待中" : "已完成",

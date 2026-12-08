@@ -44,6 +44,12 @@ export function MainEmpty(props: RenderProps) {
     { label: t("Translated subtitles"), value: "translated_srt" },
     { label: t("Bilingual subtitles"), value: "bilingual_srt" }
   ];
+  const dubbingModes: Array<{ label: string; value: NonNullable<ConfigViewModel["dubbingMode"]> }> = [
+    { label: t("Mode subtitle only"), value: "subtitle_only" },
+    { label: t("Mode voice over"), value: "voice_over" },
+    { label: t("Mode full dub"), value: "full_dub" }
+  ];
+  const dubbingModeIndex = Math.max(0, dubbingModes.findIndex((item) => item.value === (config.dubbingMode ?? "subtitle_only")));
   const canUseTranslationOutput = translationOutputReady(config, providers, translationReady);
   const handleDropZoneClick = () => {
     void addFiles();
@@ -85,6 +91,19 @@ export function MainEmpty(props: RenderProps) {
           <QuickSelect label={t("Source language")} open={openQuickSelect === "source"} options={languageOptions} value={config.defaultLanguage} onOpen={() => setOpenQuickSelect("source")} onClose={() => setOpenQuickSelect(null)} onChange={(defaultLanguage) => void updateConfig({ defaultLanguage })} />
           <QuickSelect label={t("Target language")} open={openQuickSelect === "target"} options={targetLanguageOptions} value={config.targetLanguage} onOpen={() => setOpenQuickSelect("target")} onClose={() => setOpenQuickSelect(null)} onChange={(targetLanguage) => void updateConfig({ targetLanguage })} />
           <QuickSelect label={t("Output content")} open={openQuickSelect === "output"} options={outputTypes} value={config.outputType === "burned_video" ? "original_srt" : config.outputType} onOpen={() => setOpenQuickSelect("output")} onClose={() => setOpenQuickSelect(null)} onChange={selectOutputType} />
+        </div>
+        <div className="mode-bar">
+          <div className="row gap-8 mid wrap">
+            <span className="subtle">{t("Processing mode")}</span>
+            <Segment
+              items={dubbingModes.map((item) => item.label)}
+              active={dubbingModeIndex}
+              onSelect={(index) => void updateConfig({ dubbingMode: dubbingModes[index].value })}
+            />
+          </div>
+          <button className="link-button" onClick={() => setScreen("studio-watch")} type="button">
+            {t("Open watch studio sample")}
+          </button>
         </div>
         {translationOutputWarning && (
           <div className="blocking-note" role="status">
@@ -189,7 +208,7 @@ export function MainFiles(props: RenderProps & { advanced: boolean }) {
           <>
             <Divider />
             <div className="between">
-              <div><p>{t("Output prefix")}{outputTypeLabel(props.config.outputType, t)} {outputFormatLabel(props.config.outputFormat)}{props.config.burnInVideo ? ` · ${t("Burn-in video")}` : ""} · {t("Same folder as source")}</p><span className="caption">{t("Default main summary")}</span></div>
+              <div><p>{t("Output prefix")}{outputTypeLabel(props.config.outputType, t)} {outputFormatLabel(props.config.outputFormat)}{props.config.burnInVideo ? ` · ${t("Burn-in video")}` : ""}{(props.config.dubbingMode && props.config.dubbingMode !== "subtitle_only") ? ` · ${dubbingModeLabel(props.config.dubbingMode, t)}` : ""} · {t("Same folder as source")}</p><span className="caption">{t("Default main summary")}</span></div>
               <button className="link-button" onClick={() => props.setScreen("main-advanced")}>{t("Detailed settings")}</button>
             </div>
           </>
@@ -249,9 +268,22 @@ export function AdvancedSettings(props: RenderProps) {
     { label: "TXT", value: "txt" },
     { label: "JSON", value: "json" }
   ];
+  const dubbingModes: Array<{ label: string; value: NonNullable<ConfigViewModel["dubbingMode"]> }> = [
+    { label: t("Mode subtitle only"), value: "subtitle_only" },
+    { label: t("Mode voice over"), value: "voice_over" },
+    { label: t("Mode full dub"), value: "full_dub" }
+  ];
+  const contextPolishModes: Array<{ label: string; value: NonNullable<ConfigViewModel["contextPolishMode"]> }> = [
+    { label: t("Polish mode off"), value: "off" },
+    { label: t("Polish mode local rules"), value: "local_rules" },
+    { label: t("Polish mode local ollama"), value: "local_ollama" },
+    { label: t("Polish mode api byok"), value: "api_byok" }
+  ];
   const outputTypeIndex = Math.max(0, outputTypes.findIndex((item) => item.value === props.config.outputType));
   const outputFormatIndex = Math.max(0, outputFormats.findIndex((item) => item.value === props.config.outputFormat));
   const conflictIndex = Math.max(0, conflictModes.findIndex((item) => item.value === props.config.outputConflict));
+  const dubbingModeIndex = Math.max(0, dubbingModes.findIndex((item) => item.value === (props.config.dubbingMode ?? "subtitle_only")));
+  const polishModeIndex = Math.max(0, contextPolishModes.findIndex((item) => item.value === (props.config.contextPolishMode ?? "local_rules")));
   const canUseTranslationOutput = translationOutputReady(props.config, props.providers, props.translationReady);
   const availableASRProviders = availableProviderOptions(props.providers, "stt");
   const selectedASRProvider = availableASRProviders.some((provider) => provider.id === props.config.asrProvider)
@@ -286,8 +318,16 @@ export function AdvancedSettings(props: RenderProps) {
       <div className="between"><span>{t("Output conflict")}</span><Segment items={conflictModes.map((item) => item.label)} active={conflictIndex} onSelect={(index) => void props.updateConfig({ outputConflict: conflictModes[index].value })} /></div>
       <div className="between"><span>{t("Word timestamps")}</span><Toggle ariaLabel={t("Word timestamps")} on={props.config.wordTimestamps} onClick={() => void props.updateConfig({ wordTimestamps: !props.config.wordTimestamps })} /></div>
       <div className="between"><span>{t("Keep temporary files")}</span><Toggle ariaLabel={t("Keep temporary files")} on={props.config.keepTempFiles} onClick={() => void props.updateConfig({ keepTempFiles: !props.config.keepTempFiles })} /></div>
+      <div className="between wrap gap-8"><span>{t("Processing mode")}</span><Segment items={dubbingModes.map((item) => item.label)} active={dubbingModeIndex} onSelect={(index) => void props.updateConfig({ dubbingMode: dubbingModes[index].value })} /></div>
+      <div className="between wrap gap-8"><span>{t("Context polish")}</span><Segment items={contextPolishModes.map((item) => item.label)} active={polishModeIndex} onSelect={(index) => void props.updateConfig({ contextPolishMode: contextPolishModes[index].value })} /></div>
     </section>
   );
+}
+
+function dubbingModeLabel(mode: NonNullable<ConfigViewModel["dubbingMode"]>, t: (key: string) => string): string {
+  if (mode === "voice_over") return t("Mode voice over");
+  if (mode === "full_dub") return t("Mode full dub");
+  return t("Mode subtitle only");
 }
 
 function outputTypeNeedsTranslation(outputType: ConfigViewModel["outputType"]): boolean {
@@ -571,6 +611,7 @@ export function MainDone({ activeJob, completedBatchJobs, completionReturnScreen
         <SettingsEntry onClick={() => setScreen("settings-general")} />
         <div className="row gap-8">
           <button className="btn ghost" onClick={() => setScreen("queue-list")}>{t("View all history")}</button>
+          <button className="btn" onClick={() => setScreen("studio-watch")} type="button">{t("Open in watch studio")}</button>
           <button className="btn primary" onClick={() => setScreen(completionReturnScreen)}>{t("Add more")}</button>
         </div>
       </div>

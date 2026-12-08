@@ -3,6 +3,7 @@ import { MainDone, MainEmpty, MainFiles, MainGenerating, MainMissing, OutputConf
 import { QueueDetail, QueueList } from "./screens/queue";
 import { SettingsPage } from "./screens/settings";
 import { SetupCheck, SetupDone } from "./screens/setup";
+import { WatchStudio } from "./screens/studio";
 import { ToolBurnIn, ToolTranslate } from "./screens/tools";
 
 export function renderScreen(props: RenderProps) {
@@ -43,6 +44,8 @@ export function renderScreen(props: RenderProps) {
       return <SettingsPage {...props} tab="diagnostics" />;
     case "settings-benchmark":
       return <SettingsPage {...props} tab="benchmark" />;
+    case "studio-watch":
+      return <WatchStudio {...props} />;
     case "tool-translate":
       return <ToolTranslate {...props} />;
     case "tool-burn-in":

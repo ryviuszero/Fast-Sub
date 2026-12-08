@@ -4,6 +4,7 @@ import { redactSecretText } from "../../../../shared/privacy/redaction";
 import type { RenderProps, Screen, UiFontStyle, UiLanguage } from "../types";
 import { Chip, Chrome, KV, Segment, SettingRow, Toggle } from "../components";
 import { useRuntimeText, useT } from "../i18n";
+import { capabilityPacks, summarizePackState } from "../packs";
 import packageJson from "../../../../package.json";
 
 export function SettingsPage(props: RenderProps & { tab: "general" | "models" | "api" | "providers" | "diagnostics" | "benchmark" }) {
@@ -190,22 +191,96 @@ function providerCanRun(provider: ProviderStatus): boolean {
   return provider.kind !== "api" || provider.checkMode === "live";
 }
 
-export function SettingsModels({ models, modelInstallJobs, installModel, removeModel, config, updateConfig }: RenderProps) {
+export function SettingsModels({ environment, models, modelInstallJobs, installModel, removeModel, config, updateConfig }: RenderProps) {
   const t = useT();
+  const [viewFilter, setViewFilter] = useState(0);
+  const [scanDone, setScanDone] = useState(false);
   const asrModels = models.filter((model) => model.kind === "asr");
   const translationModels = models.filter((model) => model.kind === "translation");
+  const dubbingAndSeparationModels = models.filter((model) => model.kind === "separation" || model.kind === "dubbing");
+  const installPack = (modelIds: string[]) => {
+    for (const id of modelIds) {
+      void installModel(id);
+    }
+  };
   return (
     <div className="settings-list">
       <div className="between"><h2>{t("Model management")}</h2><span className="caption">{t("Storage path")}: ~/.fastsub/models</span></div>
       <p className="caption">{t("Models page description")}</p>
-      <h3>{t("Transcription models")}</h3>
-      {asrModels.map((model) => (
-        <ModelCard key={model.id} model={model} installJob={modelInstallJobs[model.id]} isDefault={config.asrModel === model.id || Boolean(model.defaultFor?.includes(config.asrProvider))} onInstall={() => void installModel(model.id)} onRemove={() => void removeModel(model.id)} onDefault={() => void updateConfig({ asrModel: model.id })} />
-      ))}
-      <h3>{t("Translation models")}</h3>
-      {translationModels.map((model) => (
-        <ModelCard key={model.id} model={model} installJob={modelInstallJobs[model.id]} isDefault={config.translationModel === model.id || Boolean(model.defaultFor?.includes(config.translationProvider))} onInstall={() => void installModel(model.id)} onRemove={() => void removeModel(model.id)} onDefault={() => void updateConfig({ translationModel: model.id })} />
-      ))}
+      <section className="panel paper-muted col gap-8">
+        <div className="between wrap gap-8">
+          <div className="col gap-6">
+            <strong>{t("Hardware fit header", { gpu: environment?.gpuSummary ?? "CPU / Auto" })}</strong>
+            <span className="caption">{t("Segmented mirror hint")}</span>
+          </div>
+          <button className="btn sm ghost" onClick={() => setScanDone((current) => !current)} type="button">
+            {t("Scan local weights reuse")}
+          </button>
+        </div>
+        {scanDone && <p className="caption no-margin">{t("Local weights scan result")}</p>}
+      </section>
+      <div className="between wrap gap-8">
+        <span className="caption">{t("Model view label")}</span>
+        <Segment
+          items={[t("Filter all"), t("Filter packs"), t("Filter single models")]}
+          active={viewFilter}
+          onSelect={setViewFilter}
+        />
+      </div>
+      {viewFilter !== 2 && (
+        <>
+          <h3>{t("Capability packs title")}</h3>
+          <div className="pack-grid">
+            {capabilityPacks.map((pack) => {
+              const summary = summarizePackState(pack, models);
+              return (
+                <div key={pack.id} className={`pack-card ${summary.allReady ? "ok-card" : "dashed"}`}>
+                  <div className="between gap-6">
+                    <strong>{t(pack.nameKey)}</strong>
+                    <Chip tone={pack.vramFit === "smooth" ? "ok" : "warn"}>{t("VRAM fit smooth")}</Chip>
+                  </div>
+                  <p className="caption no-margin">{t(pack.subtitleKey)}</p>
+                  <div className="between gap-6">
+                    <span className="caption no-margin">{t(pack.sizeLabelKey)} · {summary.readyCount}/{summary.totalCount}</span>
+                    {summary.allReady ? (
+                      <Chip tone="ok">{t("Available")}</Chip>
+                    ) : (
+                      <button
+                        className="btn sm"
+                        disabled={summary.installing}
+                        onClick={() => installPack(summary.missingIds)}
+                        type="button"
+                      >
+                        {summary.installing ? t("Downloading") : t("Install pack")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {viewFilter !== 1 && (
+        <>
+          <h3>{t("Transcription models")}</h3>
+          {asrModels.map((model) => (
+            <ModelCard key={model.id} model={model} installJob={modelInstallJobs[model.id]} isDefault={config.asrModel === model.id || Boolean(model.defaultFor?.includes(config.asrProvider))} onInstall={() => void installModel(model.id)} onRemove={() => void removeModel(model.id)} onDefault={() => void updateConfig({ asrModel: model.id })} />
+          ))}
+          <h3>{t("Translation models")}</h3>
+          {translationModels.map((model) => (
+            <ModelCard key={model.id} model={model} installJob={modelInstallJobs[model.id]} isDefault={config.translationModel === model.id || Boolean(model.defaultFor?.includes(config.translationProvider))} onInstall={() => void installModel(model.id)} onRemove={() => void removeModel(model.id)} onDefault={() => void updateConfig({ translationModel: model.id })} />
+          ))}
+          {dubbingAndSeparationModels.length > 0 && (
+            <>
+              <h3>{t("Separation and dubbing models")}</h3>
+              {dubbingAndSeparationModels.map((model) => (
+                <ModelCard key={model.id} model={model} installJob={modelInstallJobs[model.id]} isDefault={false} onInstall={() => void installModel(model.id)} onRemove={() => void removeModel(model.id)} onDefault={() => void updateConfig({ asrModel: model.id })} />
+              ))}
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -213,7 +288,13 @@ export function SettingsModels({ models, modelInstallJobs, installModel, removeM
 function ModelCard({ model, installJob, isDefault, onInstall, onRemove, onDefault }: { model: ModelStatus; installJob?: RenderProps["activeJob"]; isDefault: boolean; onInstall: () => void; onRemove: () => void; onDefault: () => void }) {
   const t = useT();
   const rt = useRuntimeText();
-  const taskLabel = model.kind === "translation" ? t("Translation") : t("Transcription");
+  const taskLabel = model.kind === "translation"
+    ? t("Translation")
+    : model.kind === "dubbing"
+      ? t("Dubbing")
+      : model.kind === "separation"
+        ? t("Audio separation")
+        : t("Transcription");
   const installing = installJob?.status === "queued" || installJob?.status === "running" || installJob?.status === "canceling" || model.state === "installing";
   const failed = installJob?.status === "failed" || model.state === "failed";
   const ready = installJob?.status === "succeeded" || model.state === "ready";
@@ -224,6 +305,7 @@ function ModelCard({ model, installJob, isDefault, onInstall, onRemove, onDefaul
   const failureAction = installJob?.error?.action;
   const failureDiagnostic = installJob?.error?.diagnostic && installJob.error.diagnostic !== failureMessage ? installJob.error.diagnostic : "";
   const recentLogs = installJob?.logs?.slice(-3) ?? [];
+  const canSetAsDefault = model.kind === "asr" || model.kind === "translation";
   return (
     <article className={`model-card model-card-rich ${ready ? "ok-card" : "dashed"}`}>
       <div className="model-main">
@@ -232,8 +314,17 @@ function ModelCard({ model, installJob, isDefault, onInstall, onRemove, onDefaul
           {isDefault && <Chip tone="accent">{t("Current default")}</Chip>}
           <Chip>{taskLabel}</Chip>
           {model.backend && <Chip tone="muted">{model.backend}</Chip>}
+          {model.vramFit && (
+            <Chip tone={model.vramFit === "smooth" ? "ok" : "warn"}>
+              {model.vramFit === "smooth" ? t("VRAM fit smooth") : t("VRAM fit tight")}
+            </Chip>
+          )}
         </div>
-        <span>{rt(model.sizeLabel)} · {t("Compatible with")} {formatProviders(model.compatibleProviders, t)}</span>
+        <span>
+          {rt(model.sizeLabel)} · {t("Compatible with")} {formatProviders(model.compatibleProviders, t)}
+          {model.vramHint ? ` · ${model.vramHint}` : ""}
+          {model.sourceHint ? ` · ${model.sourceHint}` : ""}
+        </span>
         <p className="caption no-margin">{modelRecommendation(model, t)}</p>
         {installing && (
           <div className="model-install-progress" role="status" aria-label={t("Model download progress", { name: model.name })}>
@@ -260,7 +351,7 @@ function ModelCard({ model, installJob, isDefault, onInstall, onRemove, onDefaul
         {installing && <Chip tone="accent">{t("Downloading")} {progress}%</Chip>}
         {failed && <Chip tone="warn">{t("Install failed")}</Chip>}
         {missing && <Chip tone="muted">{t("Not installed")}</Chip>}
-        {ready && !isDefault && <button className="btn sm ghost" onClick={onDefault}>{t("Set as default")}</button>}
+        {ready && canSetAsDefault && !isDefault && <button className="btn sm ghost" onClick={onDefault}>{t("Set as default")}</button>}
         {failed && <button className="btn sm" onClick={onInstall}>{t("Retry download")}</button>}
         {missing && <button className="btn sm" onClick={onInstall}>{t("Download")}</button>}
         {!missing && <button className="btn sm ghost" onClick={onRemove}>{t("Remove")}</button>}
@@ -374,6 +465,11 @@ function modelRecommendation(model: ModelStatus, t: (key: string) => string): st
   if (model.id === "whisper-base") return t("Whisper Base recommendation");
   if (model.id === "whisper-small") return t("Whisper Small recommendation");
   if (model.id.includes("large-v3-turbo")) return t("Whisper Large Turbo recommendation");
+  if (model.id.includes("anime-whisper")) return t("Anime Whisper recommendation");
+  if (model.id.includes("bsroformer")) return t("BSRoformer recommendation");
+  if (model.id.includes("indextts")) return t("IndexTTS recommendation");
+  if (model.id.includes("cosyvoice")) return t("CosyVoice recommendation");
+  if (model.id.includes("seed-vc")) return t("SeedVC recommendation");
   if (model.backend === "whisper.cpp") return t("Whisper cpp recommendation");
   if (model.kind === "translation") return t("Translation model recommendation");
   return model.recommendation ?? t("Generic model recommendation");
@@ -516,6 +612,17 @@ export function SettingsProviders(props: RenderProps) {
         installModel={installModel}
         modelInstallJobs={modelInstallJobs}
       />
+      <section className="panel paper-muted col gap-8">
+        <div className="between wrap gap-8">
+          <div className="col gap-6">
+            <h3>{t("Context polish and dubbing title")}</h3>
+            <p className="caption no-margin">{t("Context polish and dubbing desc")}</p>
+          </div>
+          <button className="btn sm ghost" onClick={() => props.setScreen("studio-watch")} type="button">
+            {t("Open watch studio")}
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

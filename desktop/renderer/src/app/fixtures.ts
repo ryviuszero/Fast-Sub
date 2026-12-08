@@ -35,6 +35,7 @@ export const debugScreens: { id: Screen; labelKey: string }[] = [
   { id: "settings-providers", labelKey: "Screen providers" },
   { id: "settings-diagnostics", labelKey: "Screen diagnostics" },
   { id: "settings-benchmark", labelKey: "Screen benchmark" },
+  { id: "studio-watch", labelKey: "Screen watch studio" },
   { id: "tool-translate", labelKey: "Screen translate SRT" },
   { id: "tool-burn-in", labelKey: "Screen burn-in subtitles" }
 ];
