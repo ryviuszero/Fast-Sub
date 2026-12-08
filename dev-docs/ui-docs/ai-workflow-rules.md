@@ -5,14 +5,14 @@
 ## 总体方法
 
 - 按规范驱动开发。
-- 按固定顺序先阅读 `dev-docs/ui-docs/project-overview.md`、`dev-docs/ui-docs/architecture.md`、`dev-docs/ui-docs/code-standards.md`、`dev-docs/ui-docs/ui-context.md`、`dev-docs/ui-docs/ai-workflow-rules.md`、`dev-docs/ui-docs/project-tracker.md` 和相关原型文件，再修改代码。
+- 从根目录 `AGENTS.md` 指定的 `dev-docs/ui-docs/project-tracker.md` 与当前活跃 Spec 入口开始；仅按任务路由按需查阅 `project-overview.md`、`architecture.md`、`code-standards.md` 或 `ui-context.md`，不再全量预加载。
 - 先确认当前工作单元的目标、输入、输出、边界和验收标准。
 - 采用增量式开发。
 - 一次只完成一个可验证的小单元。
 - 先实现 mock-first UI 流程，再接入真实 daemon client。
 - 保持用户主流程简单。
 - 不把 daemon、worker、SSE、JSON envelope、provider runtime 等内部细节暴露到普通主界面。
-- 优先复用现有原型的信息架构和文案语义。
+- 优先复用现有桌面端组件体系、信息架构和文案语义。
 - 优先修复根因，不通过临时 UI workaround 掩盖 contract、状态或权限问题。
 
 ## 范围规则
@@ -23,7 +23,7 @@
 - 不随意重命名公共接口、页面入口、状态名、文件夹结构或文档标题。
 - 不修改与当前工作单元无关的文件。
 - 不做顺手重构。
-- 不把原型代码直接搬成生产代码而不整理边界。
+- 不直接复用未整理边界的草稿代码。
 - 不引入新的框架、状态库、组件库、安全存储库或测试框架，除非任务明确要求或文档已做出决策。
 - 不新增远程 provider 行为，除非 UI 中同时实现显式上传确认。
 - 不让 renderer 直接访问 Node.js、shell、文件系统、daemon token、API key 或 raw secret。
@@ -42,7 +42,7 @@
 
 ## 处理缺失或模糊需求
 
-- 先查阅 `dev-docs/ui-docs/project-overview.md`、`dev-docs/ui-docs/architecture.md`、`dev-docs/ui-docs/code-standards.md`、`dev-docs/ui-docs/ui-context.md`、`dev-docs/ui-docs/ai-workflow-rules.md`、`dev-docs/ui-docs/project-tracker.md` 和 `dev-docs/ui-docs/prototype/`。
+- 先查阅当前活跃 Spec 及相关领域文档（`project-overview.md`、`architecture.md`、`code-standards.md`、`ui-context.md`、`project-tracker.md`）。
 - 如果文档已有明确规则，按文档执行。
 - 如果文档冲突，优先遵守安全、隐私和 client 边界规则。
 - 如果需求仍然模糊，先提出具体问题。
@@ -59,8 +59,6 @@
 - 不修改 Python CLI 或 Python worker 实现文件。
 - 不修改模型 manifest 或真实模型文件。
 - 不修改 benchmark 原始数据、真实报告或 `local_tests/` 中的本地文件。
-- 不修改 `dev-docs/ui-docs/prototype/dist/`。
-- 不修改 `dev-docs/ui-docs/prototype/node_modules/`。
 - 不修改 `package-lock.json` 或 lockfile，除非任务明确涉及依赖安装。
 - 不修改现有 daemon API contract，除非任务明确要求并同步更新 UI client contract。
 - 不修改 `dev-docs/go-docs/`，除非任务明确要求更新 daemon/UI contract。

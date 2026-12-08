@@ -1,37 +1,24 @@
 # Fast Sub Electron 项目总览
 
-Fast Sub Electron 是 Fast Sub 的桌面客户端项目。它为普通本地用户提供一个可视化字幕工作台：首次启动时检查环境和准备默认能力，日常使用时通过拖拽视频或音频生成 SRT 字幕，并提供已有 SRT 翻译、字幕烧录、任务队列、模型管理、provider 设置和诊断入口。Electron 应用不直接运行 ASR、翻译、ffmpeg 或模型下载逻辑，而是通过 `FastSubClient` 访问 mock client 或本机 Go daemon。任何远程 API 或网页 provider 的使用都必须在 UI 中明确展示上传内容，并由用户确认。
+Fast Sub Electron 是 Fast Sub 的桌面客户端项目。它为普通本地用户提供一个 Drop-to-Run 观影与字幕/配音工作台：首次启动时检查环境并支持按 Capability Packs 准备模型，日常使用时通过拖拽视频或音频选择处理模式（仅字幕 / 压低原声配音 / 全克隆配音），并提供 `WatchStudio` 原声对比台、已有 SRT 翻译、字幕烧录、任务队列、模型管理、provider 设置和诊断入口。Electron 应用通过 `FastSubClient` 访问 mock client 或本机 Go daemon；任何远程 API 或网页 provider 的使用都必须在 UI 中明确展示上传内容，并由用户确认。
 
-## 文档阅读顺序
+## 文档导航规则
 
-Electron 实现前固定按以下顺序阅读 `dev-docs/ui-docs` 顶层文档：
+遵循根目录 [`AGENTS.md`](../../AGENTS.md) 的按任务按需阅读路由：由 `project-tracker.md` 定位当前活跃 Spec（当前为 Round 16），仅在涉及具体设计边界时查阅本文件或 `architecture.md`、`code-standards.md`、`ui-context.md`、`ai-workflow-rules.md`。
 
-1. `dev-docs/ui-docs/project-overview.md`：产品定义、目标、功能和范围。
-2. `dev-docs/ui-docs/architecture.md`：Electron 应用结构、边界、存储模型和不变式。
-3. `dev-docs/ui-docs/code-standards.md`：实现规则和代码约定。
-4. `dev-docs/ui-docs/ui-context.md`：主题、颜色、排版和组件约定。
-5. `dev-docs/ui-docs/ai-workflow-rules.md`：开发工作流、范围规则和交付方式。
-6. `dev-docs/ui-docs/project-tracker.md`：当前阶段、决策清单、进度和下一步。
+## 实现阶段总览
 
-`dev-docs/ui-docs/project-overview.md` 是 Electron 规划和实现的入口文档。
-
-## 后续实现轮次
-
-Round 8 到 Round 10.5 已经完成，`dev-docs/ui-docs` 后续只规划 Electron 相关实现。后续收敛为三轮：
-
-| 轮次 | 名称 | 目标 | 主要交付物 |
+| 轮次 | 名称 | 状态 | 主要交付物 |
 |---|---|---|---|
-| Round 11 | Electron Mock-first Shell | 先把桌面应用壳、页面结构、状态流和 mock client 跑通 | Electron 项目骨架、`FastSubClient` MVP contract、`MockFastSubClient`、首次启动、主界面、任务队列和设置页 mock 流程 |
-| Round 12 | Electron 接入 Go Daemon | 将 UI 从 mock client 切换到真实本机 daemon 能力 | `DaemonFastSubClient`、daemon 启动和健康检查、任务创建、进度订阅、取消、结果查看、daemon 异常恢复 |
-| Round 13 | 产品化与发布准备 | 让桌面应用具备可交给真实用户试用的质量 | Electron 打包、本地依赖检查、诊断和隐私提示完善、基础 smoke/E2E、发布检查清单 |
-
-Round 11 不接真实 daemon，不做真实模型安装，不直接调用 ffmpeg、Python worker 或 provider runtime。Round 12 才接入 Go daemon REST/SSE contract。Round 13 聚焦安装、诊断、测试和发布质量，不再引入新的核心业务架构。
+| Round 11–13 | Shell、Daemon 接入与发布准备 | Done | `FastSubClient`、`MockFastSubClient`、`DaemonFastSubClient`、Windows x64 RC & macOS arm64 preview |
+| Round 14–15 | 网页翻译恢复与本机依赖就绪 | Done | ASAR 外无 key JS 翻译 helper、detect-only FFmpeg/自定义目录与 bundled aria2 |
+| Round 16 | Desktop v2 观影与跨语种配音工作台 | 进行中（16.1 Done） | 3 步引导 + Capability Packs、3 档模式、`WatchStudio` 对比与语境润色 UI；待接入 16.2–16.4 后端 |
 
 ## 目标
 
-1. 将 `dev-docs/ui-docs/prototype` 中的桌面原型落地为 Electron 应用。
-2. 让普通用户可以通过拖拽媒体文件和点击一个主按钮生成字幕。
-3. 首次启动时完成环境检查、依赖状态展示、默认 ASR 模型准备和默认设置写入。
+1. 围绕 `dev-docs/ui-docs/ui-context.md` 暖纸墨线视觉规范持续演进 Electron 桌面应用（早期原型目录已完成使命移除）。
+2. 让普通用户可以通过拖拽媒体文件和点击一个主按钮完成字幕生成或配音准备。
+3. 首次启动时完成环境检查、依赖状态展示、默认模型与能力包准备和默认设置写入。
 4. 用 mock-first 的方式先跑通完整 UI 流程，再接入真实 daemon API。
 5. 通过 `FastSubClient` 统一 mock client 和 daemon client，避免 UI 绑定后端实现细节。
 6. 在主界面隐藏 daemon、worker、provider runtime、SSE、JSON envelope 等技术细节。
@@ -160,9 +147,9 @@ Round 11 不接真实 daemon，不做真实模型安装，不直接调用 ffmpeg
 
 ## 范围内
 
-- 基于 `dev-docs/ui-docs/prototype` 的 Electron 桌面应用。
+- 基于 `dev-docs/ui-docs/ui-context.md` 与 `desktop/` 的 Electron 桌面应用（含 v2 配音试看台与 Capability Packs）。
 - 首次启动 / 环境检查流程。
-- 主界面 / 一键生成字幕流程。
+- 主界面 / 一键生成字幕与处理模式选择流程。
 - 详细设置折叠面板。
 - 模型未准备、输出冲突、生成中、完成、失败等状态。
 - 任务队列和任务详情。
@@ -195,7 +182,7 @@ Round 11 不接真实 daemon，不做真实模型安装，不直接调用 ffmpeg
 
 ## 成功标准
 
-1. Electron 应用可以跑通 `dev-docs/ui-docs/prototype` 覆盖的主要页面和状态。
+1. Electron 应用可以跑通各活跃 Spec 定义的主要页面和状态（含原声 vs 配音对比流程）。
 2. Mock 模式下，用户可以完成首次启动、添加媒体、生成字幕、查看结果、失败重试、取消任务和查看任务队列。
 3. UI 所有后端数据访问都通过 `FastSubClient`。
 4. `MockFastSubClient` 和 `DaemonFastSubClient` 共享同一套接口。

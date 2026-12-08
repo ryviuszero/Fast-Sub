@@ -1,8 +1,8 @@
 # Fast Sub Electron UI Context
 
-本文档记录 Fast Sub Electron 应用的基础 UI token。当前 token 参考 `dev-docs/ui-docs/prototype/index.html` 和 `dev-docs/ui-docs/prototype/FastSub UI v2.html` 中的原型设计。生产实现可以整理命名，但视觉语义应保持一致。
+本文档记录 Fast Sub Electron 应用的基础 UI token，并作为 `desktop/renderer/src/styles.css` 与 `desktop/renderer/src/app/` 组件样式的权威视觉规范（历史原型目录已随 UI 落地移除）。
 
-生产 UI 不使用原型手绘字体作为默认字体。`Kalam`、`Architects Daughter` 等只保留为设计稿注释或 prototype 风格参考；正式 Electron 客户端默认使用系统 UI sans 字体。
+生产 UI 不使用原型手绘字体作为默认字体。`Kalam`、`Architects Daughter` 等仅保留作为可选字体偏好或设计参考；正式 Electron 客户端默认使用系统 UI sans 字体。
 
 ## 调色板
 

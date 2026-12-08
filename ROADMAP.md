@@ -1,36 +1,27 @@
 # Roadmap
 
-Fast Sub is in active productization. This roadmap is intentionally short and user-facing; detailed implementation records live in `dev-docs/`.
+Fast Sub is evolving from a local-first subtitle workbench (`0.13.x`) into a personal Drop-to-Run watch & cross-lingual dubbing studio (`v2`). Detailed specs live in `dev-docs/`.
 
-## Current
+## Current (`0.13.2` Baseline)
 
-- Windows x64 desktop release candidate.
-- Windows installer and portable zip smoke records exist.
-- macOS arm64 preview dmg smoke record exists.
-- Go daemon and Electron desktop integration are implemented.
-- Python CLI and worker ecosystem remain available.
-- Models are downloaded after install instead of bundled with the app.
+- Electron desktop app backed by the Go local daemon and native `whisper.cpp` / Python workers.
+- Detect-only FFmpeg / FFprobe discovery with custom directory picker and bundled Windows `aria2c`.
+- Out-of-ASAR Node helper for keyless Bing / Google short-subtitle web translation.
+- Mock-First v2 UI preview (`WatchStudio`, 3-step onboarding + Capability Packs, Context Polish UI) ready on `feat/ui-v2-watch-studio`.
 
-## Next
+## Next (Round 16 Execution Units)
 
-- Publish the `0.13.0` public preview only with clear unsigned/ad-hoc signing notes.
-- Enable or verify GitHub private vulnerability reporting before broad public distribution.
-- Decide Windows/macOS signing path for external distribution.
-- Review commercial-use language for the default NLLB translation model.
-- Improve first-run model setup and failure recovery copy.
+- **16.2 Slim Runtime & Model Store**: On-demand `uv` isolated AI workers, 8-stream SHA-256 segmented downloads with HF/ModelScope mirrors, VRAM fit probe, and hardlink weight reuse.
+- **16.3 Context Post-Processing**: Layer 1 offline subtitle cleanup rules + Layer 2 local `Ollama` / BYOK OpenAI-compatible context batching with glossary & timing constraints.
+- **16.4 Serial Dubbing Pipeline**: `BSRoformer` vocal/BGM split + cross-lingual voice cloning (`IndexTTS-2.5` / `CosyVoice 3` / `Seed-VC`), single-line re-dub, and `ffmpeg -c:v copy` lossless MKV export.
 
 ## Later
 
-- Reduce packaged app size, especially the app-private Python runtime.
-- Expand real-world provider smoke coverage with redacted public records.
-- Improve local model management and repair flows.
-- Add generated API/reference refresh automation.
-- Add automated release packaging after signing and notarization decisions are made.
-- Plan a separate Go package layout cleanup after documentation reorganization is merged.
+- Windows code signing and macOS Developer ID signing / notarization for external distribution.
+- Automated API/reference refresh under `dev-docs/api/`.
+- Optional cleanup of legacy standalone Python CLI benchmark surface once Go/worker parity is finalized.
 
-## Non-Goals For The Current Release Candidate
+## Non-Goals
 
-- Bundling ASR or translation model weights with the installer.
-- Silent upload to remote transcription or translation providers.
-- Replacing the Python CLI entrypoint.
-- Treating generated API docs as the source of truth for daemon or provider contracts.
+- Bundling multi-gigabyte ASR, translation, or TTS model weights inside installers.
+- Silent uploads to remote API or web providers without explicit user confirmation.

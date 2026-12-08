@@ -8,9 +8,9 @@
 | --- | --- | --- | --- |
 | 桌面壳 | Electron main process | 创建窗口、管理应用生命周期、启动/关闭本机 Go daemon、处理系统对话框 | 不承载 UI 业务状态；不把 daemon token 暴露给 renderer |
 | 安全桥 | Electron preload + IPC | 向 renderer 暴露受控 API，如选择文件、打开目录、调用 client、订阅任务事件 | 不暴露 Node.js、shell、token、API key 或任意文件系统访问 |
-| Renderer | React + TypeScript + Vite | 实现原型中的页面、组件、表单、状态和交互 | 只能通过 `FastSubClient` 访问后端数据 |
-| 原型来源 | `dev-docs/ui-docs/prototype` | 提供视觉、文案、状态和信息架构参考 | 原型不是运行时 contract；真实 contract 来自 client types 和 daemon schema |
-| UI 状态层 | React state / 后续轻量 store | 管理当前页面、选中文件、表单草稿、任务列表、设置草稿和 toast/dialog | 不能把 UI state 当作后端真相 |
+| Renderer | React + TypeScript + Vite | 实现页面、组件、表单、状态和交互 | 只能通过 `FastSubClient` 访问后端数据 |
+| 视觉规范 | `dev-docs/ui-docs/ui-context.md` 与 `desktop/renderer/src/styles.css` | 统一暖纸墨线视觉 Token 与状态规范 | 生产样式以 renderer CSS 与 shared contracts 为准 |
+| UI 状态层 | React state / 轻量 store | 管理当前页面、选中文件、表单草稿、任务列表、设置草稿和 toast/dialog | 不能把 UI state 当作后端真相 |
 | Client 抽象 | `FastSubClient` interface | 隔离 UI 与后端实现；统一 mock 和 daemon client | UI 不能知道当前是 mock 还是真实 daemon |
 | Mock client | `MockFastSubClient` | 支撑 mock-first 开发，模拟完整用户流程和失败状态 | 必须覆盖缺模型、安装失败、取消、远程确认、daemon disconnected 等场景 |
 | Daemon client | `DaemonFastSubClient` | 通过 REST + SSE 访问本机 Go daemon | 真实 HTTP/SSE、bearer token、401、断线、SSE reconnect、events_lost 只能在 main/preload controlled client 中处理 |
@@ -23,44 +23,38 @@
 
 ## 页面和功能边界
 
-Electron 应用的页面结构参考 `dev-docs/ui-docs/prototype/v2/app.jsx` 中的 artboard 分区。
+Electron 应用的页面结构由 `desktop/renderer/src/app/renderScreen.tsx` 和 `desktop/renderer/src/app/screens/` 定义：
 
-| UI 区域 | 参考原型 | 职责 | 不应该做的事 |
+| UI 区域 | 实现模块 | 职责 | 不应该做的事 |
 | --- | --- | --- | --- |
-| 首次启动 / 环境检查 | `SetupCheck`、`SetupInstall`、`SetupASR`、`SetupTranslation`、`SetupDone`、`SetupModelDownloadFailed` | 检查环境、引导安装依赖、准备默认 ASR/翻译模型、写入默认参数 | 不展示 daemon token、job id、raw JSON |
-| 主界面 / 一键生成 | `MainEmpty`、`MainFiles`、`MainAdvancedSettings`、`MainModelsMissing`、`OutputConflictDialog`、`MainGenerating`、`MainDone2` | 添加媒体、展示默认输出、展开详细设置、处理模型缺失、输出冲突、生成进度和结果 | 不暴露 provider 内部实现、worker 细节、SSE event 名称 |
-| 子功能 | `ToolTranslateSRT`、`ToolBurnIn` | 翻译已有 SRT、字幕烧录 | 不打断拖拽视频生成字幕的主流程 |
-| 任务队列 | `QueueList`、`QueueDetail`、`QueueFailedDetail` | 展示等待中、正在生成、已完成、已失败、已取消；支持取消、重试、查看日志、打开结果 | 不让普通用户必须理解 `created/running/canceling/interrupted` 等内部状态 |
-| 设置 / 通用 | `SettGeneral` | 默认语言、输出位置、输出冲突策略、设备、输出类型等 | 不显示配置文件格式 |
-| 设置 / 模型管理 | `SettModels`、`SettModelMaintenance` | 模型状态、安装、校验、重试、占用空间 | 不展示下载器内部锁、`.part`、staging directory |
-| 设置 / API 服务（历史原型） | `SettAPI`、`SettAPIUploadConfirm` | 当前不作为独立用户入口；base URL、API key alias、模型、上传确认已并入对应 Provider 卡片 | 不在 renderer 保存 raw API key |
-| 设置 / Provider 管理 | `SettProviders` | 单页按 `转写 Provider` / `翻译 Provider` 分组；展示 local/api/web/native 分类、状态、隐私说明、默认 provider、配置、live/static test | 不默认联网或上传数据测试 provider |
-| 设置 / 诊断 | `SettDiag`、`SettDaemonRecovery`、`SettDiagStructured` | daemon 状态、一键修复、redacted logs、结构化错误、最近事件 | 不展示完整 token、Authorization、API key、signed URL |
-| 设置 / Benchmark | `SettBenchmarkPlan` | 作为诊断/规划入口展示 benchmark 能力 | 第一版不把 benchmark 放到主流程 |
+| 首次启动 / 环境检查 | `screens/setup.tsx` (`SetupCheck`、`SetupDone`) | 检查环境、展示 FFmpeg/硬件就绪、Capability Packs 快选、写入默认参数 | 不展示 daemon token、job id、raw JSON |
+| 主界面 / 一键生成 | `screens/main.tsx` (`MainEmpty`、`MainFiles`、`AdvancedSettings`、`MainMissing`、`OutputConflict`、`MainGenerating`、`MainDone`) | 添加媒体、切换处理模式、展开详细设置、处理模型缺失、输出冲突、生成进度和结果 | 不暴露 provider 内部实现、worker 细节、SSE event 名称 |
+| 配音试看台（v2） | `screens/studio.tsx` (`WatchStudio`) | A/B 原声 vs 压低原声/全克隆配音对比、台词编辑与单句重配、角色音色、双层语境润色与无损导出确认 | 不在 BYOK 润色未二次确认前上传文本；不上传视频/音频 |
+| 子功能 | `screens/tools.tsx` (`ToolTranslate`、`ToolBurnIn`) | 翻译已有 SRT / TXT、字幕烧录 | 不打断拖拽视频生成字幕的主流程 |
+| 任务队列 | `screens/queue.tsx` (`QueueList`、`QueueDetail`) | 展示等待中、正在生成、已完成、已失败、已取消；支持多选、取消、重试、查看日志、打开结果 | 不让普通用户必须理解 `created/running/canceling/interrupted` 等内部状态 |
+| 设置 / 通用 | `screens/settings.tsx` (`SettingsGeneral`) | 默认语言、输出位置、输出冲突策略、设备、输出类型等 | 不显示配置文件格式 |
+| 设置 / 模型管理 | `screens/settings.tsx` (`SettingsModels`) | Capability Packs、单模型状态、安装/移除/校验、显存适配与本地目录扫描提示 | 不展示下载器内部锁、`.part`、staging directory |
+| 设置 / API 服务（历史概念） | — | 不作为独立用户入口；base URL、API key alias、模型、上传确认已并入对应 Provider 卡片 | 不在 renderer 保存 raw API key |
+| 设置 / Provider 管理 | `screens/settings.tsx` (`SettingsProviders`) | 单页按 `转写 Provider` / `翻译 Provider` 分组；展示 local/api/web/native 分类、状态、隐私说明、默认 provider、配置、live/static test | 不默认联网或上传数据测试 provider |
+| 设置 / 诊断 | `screens/settings.tsx` (`SettingsDiagnostics`) | daemon 状态、FFmpeg 配置、清理本机数据、redacted logs | 不展示完整 token、Authorization、API key、signed URL |
+| 设置 / Benchmark | `screens/settings.tsx` (`SettingsBenchmark`) | 诊断旁占位入口，展示性能/质量评测后续方向 | 不把 benchmark 放到主流程 |
 
 ## 建议文件夹职责
 
-以下是 Electron 应用后续实现时的建议目录。Round 11 已确定生产 Electron 应用根目录使用 `desktop/`，职责边界应保持。
+以下是 Electron 应用目录结构（根目录为 `desktop/`）：
 
 | 文件夹 | 职责 | 不应该做的事 |
 | --- | --- | --- |
-| `dev-docs/ui-docs/` | UI 规划、架构、产品流程、原型说明 | 不放真实 secret、本地报告、大文件 |
-| `dev-docs/ui-docs/prototype/` | 当前 Vite/React 原型和 artboards | 不作为生产代码目录直接依赖 |
+| `dev-docs/ui-docs/` | UI 架构、产品范围、设计 token、代码规范和跟踪指针 | 不放真实 secret、本地报告、大文件 |
 | `desktop/` | Electron 应用根目录 | 不混入 Go/Python 后端实现 |
 | `desktop/main/` | Electron main process、窗口、daemon lifecycle、系统菜单、系统 dialog | 不保存 UI 业务状态，不渲染页面 |
-| `desktop/preload/` | 安全 IPC bridge、受控文件选择、受控 client 方法暴露 | 不暴露 Node.js 全局能力 |
-| `desktop/renderer/` | React UI、页面、组件、路由、样式 | 不调用系统命令，不读取 secret |
-| `desktop/renderer/pages/setup/` | 首次启动检查和默认模型准备流程 | 不展示内部 contract 细节 |
-| `desktop/renderer/pages/main/` | 拖拽添加文件、一键生成、详细设置、结果状态 | 不承载任务执行逻辑 |
-| `desktop/renderer/pages/jobs/` | 任务列表、任务详情、失败详情、日志摘要 | 不直接解析 job 文件夹 |
-| `desktop/renderer/pages/tools/` | 翻译 SRT、字幕烧录等独立工具 | 不把次级工具塞进主路径 |
-| `desktop/renderer/pages/settings/` | 通用、模型、Provider、诊断、Benchmark 设置页；API 配置内嵌对应 Provider 卡片 | 不保存 raw secret |
-| `desktop/renderer/components/` | 通用 UI 组件，如按钮、状态标签、进度条、文件卡片、确认弹窗 | 不发起后端请求 |
-| `desktop/renderer/client/` | `FastSubClient` 类型、mock client、daemon client 的 renderer-facing facade / hooks / view-model adapter | 不实现真实 HTTP/SSE，不持有 token，不绕过 preload 安全边界 |
 | `desktop/main/client/` | `DaemonFastSubClient` 的真实 daemon adapter、daemon lifecycle、auth、REST/SSE、config 写入 | 不渲染 UI，不保存页面状态 |
-| `desktop/preload/client/` | 将 main process client 以受控 IPC API 暴露给 renderer | 不暴露任意 URL、Authorization、shell 或文件系统能力 |
-| `desktop/renderer/state/` | UI store、view model、form state、derived state | 不成为后端 truth source |
-| `desktop/shared/contracts/` | TypeScript contract types、schema adapter、错误码映射 | 不包含 React 组件 |
+| `desktop/preload/` | 安全 IPC bridge（`index.ts`）、受控文件选择与 client 方法暴露 | 不暴露 Node.js、URL、Authorization 或 shell 能力 |
+| `desktop/renderer/src/` | React UI、样式 (`styles.css`)、路由与页面状态 | 不调用系统命令，不读取 secret |
+| `desktop/renderer/src/app/` | `AppShell.tsx`、通用组件 (`components.tsx`)、能力包 (`packs.ts`)、多语言 (`i18n.tsx`) 与路由 | 不承载真实后端或敏感数据持久化 |
+| `desktop/renderer/src/app/screens/` | `setup.tsx`、`main.tsx`、`studio.tsx`、`queue.tsx`、`tools.tsx`、`settings.tsx` | 不直接发起 HTTP/IPC 调用或绕过 `FastSubClient` |
+| `desktop/renderer/src/client/` | `MockFastSubClient.ts`、`DaemonFastSubClient.ts`、`mockFixtures.ts` | 不持有 token，不绕过 preload 安全边界 |
+| `desktop/shared/contracts/` | TypeScript contract types (`types.ts`)、daemon 事件映射 | 不包含 React 组件 |
 | `desktop/shared/privacy/` | provider privacy 文案、远程上传确认模型、redaction UI helper | 不处理 raw secret |
 | `desktop/test/` | UI、client、mock flow、contract mapping 测试 | 不依赖真实模型、真实 API、真实大媒体 |
 

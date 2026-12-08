@@ -4,13 +4,7 @@ Fast Sub uses AI-assisted development, but generated changes still need normal e
 
 ## Agent Context
 
-Read these first for implementation work:
-
-1. `../AGENTS.md`
-2. `README.md`
-3. `current-status.md`
-4. Relevant specs under `go-docs/specs/` or `ui-docs/specs/`
-5. Relevant API reference under `api/`
+Follow task-based routing in [`../AGENTS.md`](../AGENTS.md): start from `ui-docs/project-tracker.md` and the active spec, and load additional references (`README.md`, `current-status.md`, `go-docs/specs/`, `ui-docs/specs/`, `api/`) only when relevant to the current decision.
 
 ## Rules For Agent Changes
 

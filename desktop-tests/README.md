@@ -2,7 +2,7 @@
 
 本文件复用 `desktop-tests/README.md` 作为桌面端 QA 测试表。它用于收集手动反馈、自动截图巡检和 Round 12 回归问题，并作为后续“一条一条修复”的稳定入口。
 
-当前检查日期：2026-05-15
+当前检查日期：2026-05-15（注：Round 12 回归已 `PASS=54 / RETEST=0` 收口，`pics/01..06`、`pics/47..54` 调试截图与 `capture-round12-pages.mjs` 已清理；保留 `pics/readme/` 与 `pics/round13/` 基线截图。）
 
 ## 状态约定
 

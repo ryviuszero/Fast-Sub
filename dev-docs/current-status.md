@@ -1,57 +1,28 @@
 # Current Project Status
 
-Last updated: 2026-05-23
+Last updated: 2026-12-08
 
 ## Summary
 
-Fast Sub is currently at the desktop release-candidate / preview stage.
+Fast Sub is a local-first desktop media subtitle and dubbing workbench built with an Electron UI (`desktop/`), a Go core & loopback daemon (`cmd/fast-sub-go`, `internal/`), and Python AI workers (`src/fast_sub`, `src/fast_sub_workers`).
 
-The original Python CLI remains available, the Go product core and daemon/job API are implemented, and the Electron desktop application has completed the Round 11 to Round 13 sequence:
+- **Public Release Baseline (`v0.13.2`)**: Windows x64 installer / portable zip and macOS arm64 preview dmg have packaged smoke records. Round 14 (out-of-ASAR web-translation JS helper) and Round 15 (detect-only native dependency checks, custom FFmpeg folder selection, bundled Windows `aria2c`) are merged on `master`.
+- **Current Feature Branch (`feat/ui-v2-watch-studio`)**: Round 16 (Personal Watch Studio & Cross-Lingual Dubbing) is active, with **Unit 16.1 (Mock-First UI v2)** completed and verified. Backend wiring (`uv` isolated dubbing runtime, segmented Model Store, Layer 1/2 Context Polish, and serial VRAM dubbing) is specified in [`iterations/round16-v2-watch-studio-and-dubbing.md`](iterations/round16-v2-watch-studio-and-dubbing.md).
 
-- Round 11: Electron mock-first shell.
-- Round 12: Electron integration with the Go daemon.
-- Round 13: productization and release readiness for Windows x64 plus macOS arm64 preview packaging.
+## Current Release Constraints
 
-## Current Release State
+- Models are not bundled with installers; they are installed on demand into the local model store.
+- FFmpeg / FFprobe are not bundled; missing FFmpeg does not block launching the app and only gates transcription / burn-in at job creation time.
+- Windows builds are unsigned; macOS builds are ad-hoc signed and unnotarized until Developer ID signing is configured.
+- Real external OpenAI / Bing / Google provider checks remain manual release validation; automated tests use deterministic mocks.
 
-- Windows x64 installer and portable zip have been built and smoke tested.
-- macOS arm64 dmg has been built and smoke tested as an ad-hoc signed, unnotarized preview artifact.
-- The packaged app includes the Go daemon, native whisper.cpp runtime, and an app-private Python runtime outside ASAR.
-- Models are not bundled with the installer.
-- First-start/default model installation was tested from a clean model store for `whisper-small` and the default NLLB model.
-- Local Faster Whisper ASR, native whisper.cpp ASR, local NLLB translation, bilingual subtitles, burn-in, Unicode/space paths, and GPU long-task cancellation have Windows smoke records.
-- Diagnostics, redaction, API key save/replace/delete, license inventory, and screenshot baselines have Round 13 records.
-- Windows artifacts are currently unsigned preview builds. SmartScreen and antivirus reputation warnings are expected until signing is configured.
-- macOS artifact is currently ad-hoc signed and not notarized. Gatekeeper warnings are expected until Developer ID signing and notarization are configured.
+## Key Documentation Pointers
 
-## Open Release Work
-
-- macOS Developer ID signing/notarization remains deferred; current macOS preview follows the unsigned open-source app pattern with documented manual `xattr` and local ad-hoc `codesign` steps.
-- macOS real long-running ASR / FFmpeg / whisper.cpp cancellation cleanup still needs manual smoke.
-- Windows code signing remains deferred until a real certificate and publisher identity exist.
-- Real OpenAI/Bing/Google external provider smoke is deferred by decision; local loopback OpenAI-compatible smoke has passed.
-- Public GitHub readiness fixes now include MIT source licensing, baseline CI, Security reporting guidance, release checksum records, package-size notes, and explicit NLLB license-sensitive user docs.
-
-## Documentation Map
-
-- Current tracker: `ui-docs/project-tracker.md`
-- User help: `../help-docs/help/README.md`
-- Download and release status: `../help-docs/help/download.md` and `../help-docs/help/release-notes.md`
-- v0 MVP summary: `product/mvp.md` and `product/mvp.zh.md`
-- Round 13 release checklist: `../desktop-tests/round13-release-checklist.md`
-- Round 13 release smoke: `../desktop-tests/round13-release-smoke.md`
-- Release validation index: `release/validation.md`
-- API reference index: `api/README.md`
-- Electron specs: `ui-docs/specs/`
-- Go specs: `go-docs/specs/`
-- Historical Python planning rounds: `archive/python-rounds/`
-
-## Near-Term Priorities
-
-1. Publish preview artifacts only with explicit unsigned/ad-hoc installation instructions.
-2. Decide Windows and macOS signing/notarization path before stable external distribution.
-3. Enable or verify GitHub private vulnerability reporting before broad public distribution.
-4. Continue slimming the installer, with highest attention on the app-private Python runtime.
-5. Continue expanding user-facing help under `../help-docs/help/` based on real tester feedback.
-6. Maintain generated API/reference docs under `api/` without replacing the hand-written daemon contract.
-7. Plan a separate Go package layout cleanup after the documentation branch lands; keep it out of the current docs-only reorganization.
+- Agent entrypoint: [`../AGENTS.md`](../AGENTS.md)
+- Active tracker & milestone index: [`ui-docs/project-tracker.md`](ui-docs/project-tracker.md)
+- Active Round 16 spec: [`iterations/round16-v2-watch-studio-and-dubbing.md`](iterations/round16-v2-watch-studio-and-dubbing.md)
+- Hand-written daemon API contract: [`go-docs/specs/daemon-api.md`](go-docs/specs/daemon-api.md)
+- Desktop UI architecture & tokens: [`ui-docs/architecture.md`](ui-docs/architecture.md), [`ui-docs/ui-context.md`](ui-docs/ui-context.md)
+- User help & release notes: [`../help-docs/help/README.md`](../help-docs/help/README.md), [`../help-docs/help/release-notes.md`](../help-docs/help/release-notes.md)
+- Release validation & checklist: [`release/validation.md`](release/validation.md), [`../desktop-tests/round13-release-checklist.md`](../desktop-tests/round13-release-checklist.md)
+- Historical tracker & completed rounds: [`archive/history/ui-tracker-rounds-11-15.md`](archive/history/ui-tracker-rounds-11-15.md), [`archive/python-rounds/`](archive/python-rounds/)

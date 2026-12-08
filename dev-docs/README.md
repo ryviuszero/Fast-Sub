@@ -42,8 +42,9 @@ Do not put user-facing task guides here. User help for GitHub Pages lives under 
 - `api/README.md`: generated API/reference documentation policy.
 - `ui-docs/project-overview.md`: Electron product definition.
 - `ui-docs/architecture.md`: Electron architecture.
-- `iterations/`: post-release implementation specs and cross-stack iteration plans.
+- `iterations/`: post-release implementation specs and cross-stack iteration plans (historical specs under `go-docs/specs/` and `ui-docs/specs/` are completed reference records).
 - `iterations/round15-native-dependency-readiness.md`: Round 15 plan for FFmpeg / FFprobe custom paths, detect-only checks, task-time dependency gates, and bundled aria2.
+- `iterations/round16-v2-watch-studio-and-dubbing.md`: active Round 16 spec for Fast Sub v2 (Watch Studio, Capability Packs, Context Polish, slim `uv` runtime, serial dubbing).
 
 ## User Help
 
@@ -72,6 +73,7 @@ Do not put user-facing task guides here. User help for GitHub Pages lives under 
 
 ## Archive
 
+- `archive/history/ui-tracker-rounds-11-15.md`: historical Round 11–15 Electron implementation log.
 - `archive/python-rounds/`: historical Python CLI planning rounds and implementation notes.
 
 Archived files are retained for context, but current implementation decisions should be taken from the active docs above.
