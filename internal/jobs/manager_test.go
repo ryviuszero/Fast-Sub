@@ -54,17 +54,21 @@ func TestSanitizeRequestDoesNotMutateOptions(t *testing.T) {
 	req := CreateRequest{
 		Options: map[string]any{
 			"api_key_env": "FAST_SUB_OPENAI_API_KEY",
+			"api_key":     "sk-live-secret",
 			"base_url":    "http://127.0.0.1:8080",
 		},
 	}
 
 	sanitized := sanitizeRequest(req)
 
-	if req.Options["api_key_env"] != "FAST_SUB_OPENAI_API_KEY" {
+	if req.Options["api_key"] != "sk-live-secret" {
 		t.Fatalf("live request option was mutated: %#v", req.Options)
 	}
-	if sanitized.Options["api_key_env"] != "[redacted]" {
-		t.Fatalf("sanitized option was not redacted: %#v", sanitized.Options)
+	if sanitized.Options["api_key_env"] != "FAST_SUB_OPENAI_API_KEY" {
+		t.Fatalf("api_key_env should be preserved for recovery, got: %#v", sanitized.Options)
+	}
+	if sanitized.Options["api_key"] != "[redacted]" {
+		t.Fatalf("sanitized secret option was not redacted: %#v", sanitized.Options)
 	}
 	if sanitized.Options["base_url"] != "http://127.0.0.1:8080" {
 		t.Fatalf("non-secret option changed: %#v", sanitized.Options)

@@ -87,13 +87,46 @@ func (m *Manager) ensureJobFiles(id string, req CreateRequest) error {
 }
 
 func (m *Manager) saveJob(id string) error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+
 	m.mu.Lock()
 	job := m.jobs[id]
-	m.mu.Unlock()
 	if job == nil {
+		m.mu.Unlock()
 		return nil
 	}
-	return writeJSON(filepath.Join(m.jobDir(id), "job.json"), job)
+	snapshot := cloneJobSnapshot(job)
+	m.mu.Unlock()
+	return writeJSON(filepath.Join(m.jobDir(id), "job.json"), snapshot)
+}
+
+func cloneJobSnapshot(job *Job) Job {
+	snapshot := *job
+	if job.Progress.Percent != nil {
+		percentCopy := *job.Progress.Percent
+		snapshot.Progress.Percent = &percentCopy
+	}
+	if job.StartedAt != nil {
+		t := *job.StartedAt
+		snapshot.StartedAt = &t
+	}
+	if job.FinishedAt != nil {
+		t := *job.FinishedAt
+		snapshot.FinishedAt = &t
+	}
+	if job.Result != nil {
+		resCopy := *job.Result
+		if job.Result.Warnings != nil {
+			resCopy.Warnings = append([]string(nil), job.Result.Warnings...)
+		}
+		snapshot.Result = &resCopy
+	}
+	if job.Error != nil {
+		errCopy := *job.Error
+		snapshot.Error = &errCopy
+	}
+	return snapshot
 }
 
 func (m *Manager) eventStore(id string) (*events.Store, error) {
@@ -176,5 +209,32 @@ func writeJSON(path string, value any) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return os.WriteFile(path, raw, 0o600)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*.json")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

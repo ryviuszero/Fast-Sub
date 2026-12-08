@@ -11,7 +11,6 @@ dependencies = [
     "pydantic>=2.10.0",
     "pysubs2>=1.8.0",
     "rich>=13.9.0",
-    "sacrebleu>=2.5.0",
     "typer>=0.15.0",
 ]
 
@@ -20,6 +19,9 @@ fast-sub = "fast_sub.app:main"
 fast-sub-worker-faster-whisper = "fast_sub_workers.faster_whisper:main"
 
 [project.optional-dependencies]
+benchmark = [
+    "sacrebleu>=2.5.0",
+]
 local-asr = [
     "faster-whisper>=1.0.0",
 ]

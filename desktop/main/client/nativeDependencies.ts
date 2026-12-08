@@ -177,18 +177,6 @@ export async function clearFFmpegDirectory(): Promise<NativeDependencyStatus> {
   return checkFFmpegAvailable();
 }
 
-export async function verifyFFmpegDirectory(binDir: string): Promise<NativeDependencyView> {
-  const verified = await verifyFFmpegPairDirectory(binDir, "custom");
-  return {
-    ready: verified.ready,
-    source: verified.source,
-    binDir: verified.binDir,
-    displayPath: verified.displayPath,
-    version: verified.ffmpegVersion,
-    lastError: verified.lastError
-  };
-}
-
 function whisperCPPCandidateBinDirectories(): string[] {
   const dirs = [bundledWhisperCPPBinDirectory(), whisperCPPBinDirectory()];
   if (!app.isPackaged && process.platform === "darwin" && process.env.FAST_SUB_IGNORE_SYSTEM_WHISPER_CPP !== "1") {
@@ -657,43 +645,46 @@ async function installMacOSFFmpeg(): Promise<void> {
   const binDir = join(root, "bin");
   const installId = `${process.pid}-${Date.now()}`;
   const staging = join(root, `staging-${installId}`);
-  await mkdir(staging, { recursive: true });
-  await mkdir(root, { recursive: true });
-  pushLog("开始准备 macOS FFmpeg / FFprobe。", 5);
-  const aria2Path = await ensureAria2Installed();
-  const urls = macOSFFmpegURLs();
-  daemonTransportLog("native-dependency.download", { dependency: "ffmpeg", source: "github.com/eugeneware/ffmpeg-static", platform: process.platform, arch: process.arch });
-  const ffmpegArchiveSHA256 = await downloadMacOSGzipBinary(urls.ffmpeg, join(staging, "ffmpeg.gz"), join(staging, "ffmpeg"), "FFmpeg", aria2Path, 10, 45);
-  const ffprobeArchiveSHA256 = await downloadMacOSGzipBinary(urls.ffprobe, join(staging, "ffprobe.gz"), join(staging, "ffprobe"), "FFprobe", aria2Path, 46, 80);
-  await chmod(join(staging, "ffmpeg"), 0o755);
-  await chmod(join(staging, "ffprobe"), 0o755);
-  const [ffmpegOK, ffprobeOK] = await Promise.all([
-    canRun(join(staging, "ffmpeg"), process.env),
-    canRun(join(staging, "ffprobe"), process.env)
-  ]);
-  if (!ffmpegOK || !ffprobeOK) {
-    throw new Error("Downloaded macOS FFmpeg or FFprobe could not run.");
+  try {
+    await mkdir(staging, { recursive: true });
+    await mkdir(root, { recursive: true });
+    pushLog("开始准备 macOS FFmpeg / FFprobe。", 5);
+    const aria2Path = await ensureAria2Installed();
+    const urls = macOSFFmpegURLs();
+    daemonTransportLog("native-dependency.download", { dependency: "ffmpeg", source: "github.com/eugeneware/ffmpeg-static", platform: process.platform, arch: process.arch });
+    const ffmpegArchiveSHA256 = await downloadMacOSGzipBinary(urls.ffmpeg, join(staging, "ffmpeg.gz"), join(staging, "ffmpeg"), "FFmpeg", aria2Path, 10, 45);
+    const ffprobeArchiveSHA256 = await downloadMacOSGzipBinary(urls.ffprobe, join(staging, "ffprobe.gz"), join(staging, "ffprobe"), "FFprobe", aria2Path, 46, 80);
+    await chmod(join(staging, "ffmpeg"), 0o755);
+    await chmod(join(staging, "ffprobe"), 0o755);
+    const [ffmpegOK, ffprobeOK] = await Promise.all([
+      canRun(join(staging, "ffmpeg"), process.env),
+      canRun(join(staging, "ffprobe"), process.env)
+    ]);
+    if (!ffmpegOK || !ffprobeOK) {
+      throw new Error("Downloaded macOS FFmpeg or FFprobe could not run.");
+    }
+    await rm(binDir, { recursive: true, force: true });
+    await mkdir(binDir, { recursive: true });
+    await cp(join(staging, "ffmpeg"), join(binDir, "ffmpeg"), { force: true });
+    await cp(join(staging, "ffprobe"), join(binDir, "ffprobe"), { force: true });
+    await writeFile(join(root, "source.txt"), `${urls.ffmpeg}\n${urls.ffprobe}\n`, "utf8");
+    await writeFFmpegDownloadManifest(root, {
+      platform: "darwin",
+      arch: process.arch,
+      version: firstLine((await runVersion(join(binDir, "ffmpeg"))).version),
+      sourceURL: ffmpegStaticReleaseBaseURL,
+      archiveSHA256: `ffmpeg:${ffmpegArchiveSHA256};ffprobe:${ffprobeArchiveSHA256}`,
+      archives: [
+        { name: "ffmpeg", sourceURL: urls.ffmpeg, archiveSHA256: ffmpegArchiveSHA256, outputRelativePath: "bin/ffmpeg" },
+        { name: "ffprobe", sourceURL: urls.ffprobe, archiveSHA256: ffprobeArchiveSHA256, outputRelativePath: "bin/ffprobe" }
+      ],
+      licenseEvidence: "https://github.com/eugeneware/ffmpeg-static release notes include FFmpeg 6.1.1 build and license metadata.",
+      extractedBinRelativePath: "bin"
+    });
+    pushLog("macOS FFmpeg 已安装完成。", 100);
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
-  await rm(binDir, { recursive: true, force: true });
-  await mkdir(binDir, { recursive: true });
-  await cp(join(staging, "ffmpeg"), join(binDir, "ffmpeg"), { force: true });
-  await cp(join(staging, "ffprobe"), join(binDir, "ffprobe"), { force: true });
-  await writeFile(join(root, "source.txt"), `${urls.ffmpeg}\n${urls.ffprobe}\n`, "utf8");
-  await writeFFmpegDownloadManifest(root, {
-    platform: "darwin",
-    arch: process.arch,
-    version: firstLine((await runVersion(join(binDir, "ffmpeg"))).version),
-    sourceURL: ffmpegStaticReleaseBaseURL,
-    archiveSHA256: `ffmpeg:${ffmpegArchiveSHA256};ffprobe:${ffprobeArchiveSHA256}`,
-    archives: [
-      { name: "ffmpeg", sourceURL: urls.ffmpeg, archiveSHA256: ffmpegArchiveSHA256, outputRelativePath: "bin/ffmpeg" },
-      { name: "ffprobe", sourceURL: urls.ffprobe, archiveSHA256: ffprobeArchiveSHA256, outputRelativePath: "bin/ffprobe" }
-    ],
-    licenseEvidence: "https://github.com/eugeneware/ffmpeg-static release notes include FFmpeg 6.1.1 build and license metadata.",
-    extractedBinRelativePath: "bin"
-  });
-  await rm(staging, { recursive: true, force: true });
-  pushLog("macOS FFmpeg 已安装完成。", 100);
 }
 
 function macOSFFmpegURLs(): { ffmpeg: string; ffprobe: string } {
@@ -743,31 +734,34 @@ async function installWindowsWhisperCPP(): Promise<void> {
   const installId = `${process.pid}-${Date.now()}`;
   const tempDir = join(root, `staging-${installId}`);
   const zipPath = join(root, `whisper-bin-x64-${installId}.zip`);
-  await mkdir(root, { recursive: true });
-  await rm(tempDir, { recursive: true, force: true });
-  await mkdir(tempDir, { recursive: true });
-  pushWhisperCPPLog("开始准备 whisper.cpp。", 5);
-  daemonTransportLog("native-dependency.download", { dependency: "whisper-cpp", source: "github.com/ggml-org/whisper.cpp" });
   try {
-    await downloadFile(windowsWhisperCPPURL, zipPath, "whisper.cpp", 10, 70, pushWhisperCPPLog);
-  } catch (error) {
-    pushWhisperCPPLog(`Node 下载 whisper.cpp 失败，改用 PowerShell 下载：${redactSecretText(error instanceof Error ? error.message : String(error))}`, 12);
-    await downloadFileWithPowerShell(windowsWhisperCPPURL, zipPath, "whisper.cpp", 10, 70, pushWhisperCPPLog);
+    await mkdir(root, { recursive: true });
+    await rm(tempDir, { recursive: true, force: true });
+    await mkdir(tempDir, { recursive: true });
+    pushWhisperCPPLog("开始准备 whisper.cpp。", 5);
+    daemonTransportLog("native-dependency.download", { dependency: "whisper-cpp", source: "github.com/ggml-org/whisper.cpp" });
+    try {
+      await downloadFile(windowsWhisperCPPURL, zipPath, "whisper.cpp", 10, 70, pushWhisperCPPLog);
+    } catch (error) {
+      pushWhisperCPPLog(`Node 下载 whisper.cpp 失败，改用 PowerShell 下载：${redactSecretText(error instanceof Error ? error.message : String(error))}`, 12);
+      await downloadFileWithPowerShell(windowsWhisperCPPURL, zipPath, "whisper.cpp", 10, 70, pushWhisperCPPLog);
+    }
+    pushWhisperCPPLog("whisper.cpp 下载完成，正在解压。", 72);
+    daemonTransportLog("native-dependency.extract", { dependency: "whisper-cpp" });
+    await expandZip(zipPath, tempDir);
+    const extractedBin = await findWhisperCPPBin(tempDir);
+    if (!extractedBin) {
+      throw new Error("Downloaded whisper.cpp archive did not contain whisper-cli.exe.");
+    }
+    await rm(binDir, { recursive: true, force: true });
+    await mkdir(binDir, { recursive: true });
+    await cp(extractedBin, binDir, { recursive: true, force: true });
+    await writeFile(join(root, "source.txt"), `${windowsWhisperCPPURL}\n`, "utf8");
+    pushWhisperCPPLog("whisper.cpp 已安装完成。", 100);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(zipPath, { force: true }).catch(() => undefined);
   }
-  pushWhisperCPPLog("whisper.cpp 下载完成，正在解压。", 72);
-  daemonTransportLog("native-dependency.extract", { dependency: "whisper-cpp" });
-  await expandZip(zipPath, tempDir);
-  const extractedBin = await findWhisperCPPBin(tempDir);
-  if (!extractedBin) {
-    throw new Error("Downloaded whisper.cpp archive did not contain whisper-cli.exe.");
-  }
-  await rm(binDir, { recursive: true, force: true });
-  await mkdir(binDir, { recursive: true });
-  await cp(extractedBin, binDir, { recursive: true, force: true });
-  await writeFile(join(root, "source.txt"), `${windowsWhisperCPPURL}\n`, "utf8");
-  await rm(tempDir, { recursive: true, force: true });
-  await rm(zipPath, { force: true });
-  pushWhisperCPPLog("whisper.cpp 已安装完成。", 100);
 }
 
 async function ensureAria2Installed(): Promise<string | null> {
@@ -816,11 +810,13 @@ async function downloadFileWithPowerShell(url: string, target: string, label: st
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        "& { param($uri, $outFile) $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $outFile }",
-        url,
-        target
+        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri $env:FAST_SUB_URI -OutFile $env:FAST_SUB_OUT"
       ],
-      { windowsHide: true, timeout: 120000 },
+      {
+        windowsHide: true,
+        timeout: 120000,
+        env: { ...process.env, FAST_SUB_URI: url, FAST_SUB_OUT: target }
+      },
       (error, stdout, stderr) => {
         if (error) {
           reject(new Error(redactSecretText(stderr || stdout || error.message)));
@@ -1019,11 +1015,10 @@ async function expandZip(zipPath: string, destination: string): Promise<void> {
       "-ExecutionPolicy",
       "Bypass",
       "-Command",
-      "& { param($zipPath, $destination) Expand-Archive -LiteralPath $zipPath -DestinationPath $destination -Force }",
-      zipPath,
-      destination
+      "Expand-Archive -LiteralPath $env:FAST_SUB_ZIP -DestinationPath $env:FAST_SUB_DEST -Force"
     ],
-    5 * 60 * 1000
+    5 * 60 * 1000,
+    { FAST_SUB_ZIP: zipPath, FAST_SUB_DEST: destination }
   );
 }
 
@@ -1076,23 +1071,20 @@ async function expandZipWithDotNet(zipPath: string, destination: string): Promis
       "-ExecutionPolicy",
       "Bypass",
       "-Command",
-      [
-        "& {",
-        "param($zipPath, $destination)",
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem;",
-        "[System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destination)",
-        "}"
-      ].join(" "),
-      zipPath,
-      destination
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:FAST_SUB_ZIP, $env:FAST_SUB_DEST)"
     ],
-    5 * 60 * 1000
+    5 * 60 * 1000,
+    { FAST_SUB_ZIP: zipPath, FAST_SUB_DEST: destination }
   );
 }
 
-async function runBoundedProcess(command: string, args: string[], timeoutMs: number): Promise<void> {
+async function runBoundedProcess(command: string, args: string[], timeoutMs: number, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(command, args, {
+      windowsHide: true,
+      stdio: ["ignore", "ignore", "pipe"],
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env
+    });
     let settled = false;
     let stderr = "";
     const finish = (fn: () => void): void => {

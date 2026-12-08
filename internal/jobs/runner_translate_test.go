@@ -2,7 +2,11 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,16 +21,14 @@ func TestRunTranslateSRTUsesPythonCLIBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{
-		"FAST_SUB_PYTHON_CLI":                   fmt.Sprintf("%q -test.run=TestTranslateCLIHelper --", os.Args[0]),
-		"FAST_SUB_WEB_TRANSLATE_HELPER_COMMAND": "node",
-		"FAST_SUB_WEB_TRANSLATE_HELPER_ARGS":    `["helper.mjs"]`,
-		"GO_WANT_TRANSLATE_HELPER":              "1",
-		"PATH":                                  os.Getenv("PATH"),
-		"PATHEXT":                               os.Getenv("PATHEXT"),
-		"SYSTEMROOT":                            os.Getenv("SYSTEMROOT"),
-		"WINDIR":                                os.Getenv("WINDIR"),
-		"TEMP":                                  os.Getenv("TEMP"),
-		"TMP":                                   os.Getenv("TMP"),
+		"FAST_SUB_PYTHON_CLI":      fmt.Sprintf("%q -test.run=TestTranslateCLIHelper --", os.Args[0]),
+		"GO_WANT_TRANSLATE_HELPER": "1",
+		"PATH":                     os.Getenv("PATH"),
+		"PATHEXT":                  os.Getenv("PATHEXT"),
+		"SYSTEMROOT":               os.Getenv("SYSTEMROOT"),
+		"WINDIR":                   os.Getenv("WINDIR"),
+		"TEMP":                     os.Getenv("TEMP"),
+		"TMP":                      os.Getenv("TMP"),
 	}
 	modelDir := filepath.Join(dir, "nllb-model")
 	if err := os.MkdirAll(modelDir, 0o700); err != nil {
@@ -45,15 +47,14 @@ func TestRunTranslateSRTUsesPythonCLIBridge(t *testing.T) {
 		Type:           "translate_srt",
 		InputPath:      input,
 		OutputPath:     output,
-		Provider:       "web-bing",
+		Provider:       "local-nllb-ct2",
 		Language:       "en",
 		TargetLanguage: "zh",
-		Options:        map[string]any{"yes": true},
 	}, func(Update) {})
 	if appErr != nil {
 		t.Fatalf("runTranslateSRT error = %#v", appErr)
 	}
-	if result.OutputPath != output || result.Provider != "web-bing" || result.Segments != 1 {
+	if result.OutputPath != output || result.Provider != "local-nllb-ct2" || result.Segments != 1 {
 		t.Fatalf("result = %#v", result)
 	}
 	if raw, err := os.ReadFile(output); err != nil || !strings.Contains(string(raw), "你好") {
@@ -65,14 +66,13 @@ func TestRunTranslateSRTAcceptsPlainTextInput(t *testing.T) {
 	dir := t.TempDir()
 	input := filepath.Join(dir, "notes.txt")
 	output := filepath.Join(dir, "notes.translated.txt")
-	if err := os.WriteFile(input, []byte("hello\n\nworld"), 0o600); err != nil {
+	if err := os.WriteFile(input, []byte("hello\n\n2025\nworld"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env := map[string]string{
-		"FAST_SUB_PYTHON_CLI":                   fmt.Sprintf("%q -test.run=TestTranslateCLIHelper --", os.Args[0]),
-		"FAST_SUB_WEB_TRANSLATE_HELPER_COMMAND": "node",
-		"FAST_SUB_WEB_TRANSLATE_HELPER_ARGS":    `["helper.mjs"]`,
-		"GO_WANT_TRANSLATE_HELPER":              "1",
+		"FAST_SUB_WEB_TRANSLATE_HELPER_COMMAND": os.Args[0],
+		"FAST_SUB_WEB_TRANSLATE_HELPER_ARGS":    `["-test.run=^TestRunnerWebHelperProcess$"]`,
+		"GO_WANT_WEB_HELPER":                    "1",
 		"PATH":                                  os.Getenv("PATH"),
 		"PATHEXT":                               os.Getenv("PATHEXT"),
 		"SYSTEMROOT":                            os.Getenv("SYSTEMROOT"),
@@ -80,18 +80,8 @@ func TestRunTranslateSRTAcceptsPlainTextInput(t *testing.T) {
 		"TEMP":                                  os.Getenv("TEMP"),
 		"TMP":                                   os.Getenv("TMP"),
 	}
-	modelDir := filepath.Join(dir, "nllb-model")
-	if err := os.MkdirAll(modelDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	runner := DefaultRunner{
 		Env: func(key string) string { return env[key] },
-		ModelLookup: func(modelID, providerID string) (string, error) {
-			if modelID != "nllb-200-distilled-600m-ct2-int8" || providerID != "local-nllb-ct2" {
-				t.Fatalf("unexpected lookup %q %q", modelID, providerID)
-			}
-			return modelDir, nil
-		},
 	}
 	result, appErr := runner.runTranslateSRT(context.Background(), CreateRequest{
 		Type:           "translate_srt",
@@ -104,14 +94,14 @@ func TestRunTranslateSRTAcceptsPlainTextInput(t *testing.T) {
 	if appErr != nil {
 		t.Fatalf("runTranslateSRT error = %#v", appErr)
 	}
-	if result.OutputPath != output || result.Segments != 2 {
+	if result.OutputPath != output || result.Segments != 3 {
 		t.Fatalf("result = %#v", result)
 	}
 	raw, err := os.ReadFile(output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(raw)) != "你好\n\n你好" {
+	if strings.TrimSpace(string(raw)) != "你好\n\n你好\n你好" {
 		t.Fatalf("translated text = %q", raw)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "notes.translated.srt")); !os.IsNotExist(err) {
@@ -451,6 +441,93 @@ func TestTranslateCLIHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf(`{"srt_path":%q,"provider":"web-bing","source_language":"en","target_language":"zh","cues_count":%d,"warnings":[]}`+"\n", output, cues)
+	fmt.Printf(`{"srt_path":%q,"provider":"local-nllb-ct2","source_language":"en","target_language":"zh","cues_count":%d,"warnings":[]}`+"\n", output, cues)
+	os.Exit(0)
+}
+
+func TestRunTranslateSRTNativeOpenAIChat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-runner-test" {
+			t.Fatalf("auth = %q", r.Header.Get("Authorization"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `[{"id":1,"text":"你好世界"}]`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	input := filepath.Join(dir, "in.srt")
+	output := filepath.Join(dir, "out.srt")
+	if err := os.WriteFile(input, []byte("1\n00:00:00,000 --> 00:00:01,500\nhello world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := DefaultRunner{
+		Env: func(key string) string {
+			if key == "FAST_SUB_OPENAI_BASE_URL" {
+				return srv.URL
+			}
+			return ""
+		},
+	}
+	result, appErr := runner.runTranslateSRT(context.Background(), CreateRequest{
+		Type:           "translate_srt",
+		InputPath:      input,
+		OutputPath:     output,
+		Provider:       "api-openai-chat",
+		Model:          "gpt-test",
+		Language:       "en",
+		TargetLanguage: "zh",
+		Options:        map[string]any{"yes": true},
+		Extra:          map[string]string{"openai_chat_api_key": "sk-runner-test"},
+	}, func(Update) {})
+	if appErr != nil {
+		t.Fatalf("runTranslateSRT error = %#v", appErr)
+	}
+	if result.OutputPath != output || result.Segments != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	raw, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "你好世界") {
+		t.Fatalf("output = %q", raw)
+	}
+}
+
+func TestTranslateExtraOmitsWebTranslateAndPreservesNumericSRTText(t *testing.T) {
+	if got := translateExtra("web-bing"); got != "" {
+		t.Fatalf("translateExtra(web-bing) = %q, want empty", got)
+	}
+	if got := translateExtra("web-google"); got != "" {
+		t.Fatalf("translateExtra(web-google) = %q, want empty", got)
+	}
+	if got := translateExtra("local-nllb-ct2"); got != "local-translate" {
+		t.Fatalf("translateExtra(local-nllb-ct2) = %q", got)
+	}
+	cues := translatedSRTCueTexts("1\n00:00:00,000 --> 00:00:02,000\nfirst\n\n2\n00:00:02,000 --> 00:00:04,000\n2025\n")
+	if len(cues) != 2 || cues[0] != "first" || cues[1] != "2025" {
+		t.Fatalf("cues = %#v", cues)
+	}
+}
+
+func TestRunnerWebHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_WEB_HELPER") != "1" {
+		return
+	}
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"schema_version": 1,
+		"ok":             true,
+		"text":           "你好",
+	})
 	os.Exit(0)
 }

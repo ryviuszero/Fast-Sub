@@ -23,11 +23,18 @@ func writeResultOrError(w http.ResponseWriter, result any, appErr *fserrors.AppE
 func writeAppError(w http.ResponseWriter, appErr *fserrors.AppError) {
 	status := http.StatusInternalServerError
 	switch appErr.Code {
-	case fserrors.CodeInvalidInput, fserrors.CodeInvalidUsage:
+	case fserrors.CodeInvalidInput,
+		fserrors.CodeInvalidUsage,
+		"invalid_config",
+		"secret_ref_not_found",
+		"secret_ref_expired",
+		"secret_ref_consumed",
+		"secret_ref_invalid_session",
+		"secret_ref_invalid_provider":
 		status = http.StatusBadRequest
 	case "unauthorized":
 		status = http.StatusUnauthorized
-	case "unknown_job":
+	case "unknown_job", "unknown_model":
 		status = http.StatusNotFound
 	case "invalid_state", fserrors.CodeOutputExists:
 		status = http.StatusConflict

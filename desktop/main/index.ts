@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from "electron";
 import type { OpenDialogOptions, SaveDialogOptions } from "electron";
-import type { Dirent } from "node:fs";
+import { statSync, type Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { registerFastSubClientIpc } from "./client/ipc";
@@ -111,6 +111,24 @@ function createWindow(): void {
     app.quit();
   });
 
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (DEV_SERVER_URL) {
+        const devOrigin = new URL(DEV_SERVER_URL).origin;
+        if (parsed.origin === devOrigin) {
+          return;
+        }
+      } else if (parsed.protocol === "file:") {
+        return;
+      }
+    } catch {
+      // Malformed URL is denied below.
+    }
+    event.preventDefault();
+  });
+
   if (DEV_SERVER_URL) {
     void win.loadURL(DEV_SERVER_URL);
   } else {
@@ -156,11 +174,31 @@ ipcMain.handle("fast-sub:select-subtitle-output-path", async (event, defaultPath
   return result.canceled ? null : result.filePath ?? null;
 });
 
-ipcMain.handle("fast-sub:open-path-mock", async (_event, path: unknown) => {
-  if (typeof path !== "string" || path.length === 0 || /^https?:\/\//i.test(path)) {
+const OPEN_PATH_ALLOWED_EXTENSIONS = new Set([
+  ".srt", ".vtt", ".txt", ".md", ".json", ".mp4", ".mkv", ".mov", ".mp3", ".wav", ".m4a"
+]);
+
+ipcMain.handle("fast-sub:open-path-mock", async (_event, targetPath: unknown) => {
+  if (
+    typeof targetPath !== "string" ||
+    targetPath.length === 0 ||
+    targetPath.includes("\0") ||
+    /^(\\\\|\/\/)/.test(targetPath) ||
+    (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(targetPath) && !/^[a-zA-Z]:[\\/]/.test(targetPath))
+  ) {
     return false;
   }
-  const error = await shell.openPath(path);
+  try {
+    const info = statSync(targetPath);
+    if (!info.isDirectory()) {
+      if (!info.isFile() || !OPEN_PATH_ALLOWED_EXTENSIONS.has(extname(targetPath).toLowerCase())) {
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  }
+  const error = await shell.openPath(targetPath);
   return error.length === 0;
 });
 

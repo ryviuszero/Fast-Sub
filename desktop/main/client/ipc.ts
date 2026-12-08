@@ -9,9 +9,36 @@ import { errorFromUnknown, uiError } from "./uiError";
 export const secretStorePath = defaultSecretStorePath();
 
 const processManager = new DaemonProcessManager();
-const client = new MainDaemonFastSubClient(processManager);
 const secretStore = new SafeStorageSecretStore(secretStorePath);
+const client = new MainDaemonFastSubClient(processManager, secretStore);
 const subscriptions = new Map<string, () => void>();
+const watchedWebContents = new WeakSet<WebContents>();
+
+function cleanupWebContentsSubscriptions(webContentsId: number): void {
+  const prefix = `${webContentsId}:`;
+  for (const [key, unsubscribe] of subscriptions) {
+    if (key.startsWith(prefix)) {
+      unsubscribe();
+      subscriptions.delete(key);
+    }
+  }
+}
+
+function ensureWebContentsCleanup(webContents: WebContents): void {
+  if (watchedWebContents.has(webContents)) {
+    return;
+  }
+  watchedWebContents.add(webContents);
+  const id = webContents.id;
+  webContents.once("destroyed", () => {
+    cleanupWebContentsSubscriptions(id);
+  });
+  webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      cleanupWebContentsSubscriptions(id);
+    }
+  });
+}
 
 export function registerFastSubClientIpc(): void {
   handle("fast-sub-client:health", () => client.health());
@@ -43,17 +70,13 @@ export function registerFastSubClientIpc(): void {
       throw uiError("secret_empty", "密钥为空", "请输入 API key 后再保存。");
     }
     await secretStore.save(id, safeAlias, secret);
-    const updated = await client.updateConfig({ apiProviderConfigs: { [id]: { apiKeyAlias: safeAlias, apiKeyStatus: "configured" } } });
-    await client.repairDaemon().catch(() => undefined);
-    return updated;
+    return client.updateConfig({ apiProviderConfigs: { [id]: { apiKeyAlias: safeAlias, apiKeyStatus: "configured" } } });
   });
   handle("fast-sub-client:delete-provider-secret", async (_event, providerId: unknown, alias: unknown) => {
     const id = String(providerId);
     const safeAlias = normalizeSecretAlias(id, alias);
     await secretStore.delete(id, safeAlias);
-    const updated = await client.updateConfig({ apiProviderConfigs: { [id]: { apiKeyAlias: "", apiKeyStatus: "missing" } } });
-    await client.repairDaemon().catch(() => undefined);
-    return updated;
+    return client.updateConfig({ apiProviderConfigs: { [id]: { apiKeyAlias: "", apiKeyStatus: "missing" } } });
   });
   handle("fast-sub-client:list-models", () => client.listModels());
   handle("fast-sub-client:install-model", (_event, modelId: unknown) => client.installModel(String(modelId)));
@@ -81,16 +104,19 @@ export function registerFastSubClientIpc(): void {
 
   ipcMain.handle("fast-sub-client:subscribe-job-events", (event, jobId: unknown, subscriptionId: unknown) => {
     const id = String(subscriptionId);
-    subscriptions.get(id)?.();
     const webContents = event.sender;
-    subscriptions.set(id, client.subscribeJobEvents(String(jobId), handlersFor(webContents, id)));
+    const key = `${webContents.id}:${id}`;
+    ensureWebContentsCleanup(webContents);
+    subscriptions.get(key)?.();
+    subscriptions.set(key, client.subscribeJobEvents(String(jobId), handlersFor(webContents, id)));
     return true;
   });
 
-  ipcMain.handle("fast-sub-client:unsubscribe-job-events", (_event, subscriptionId: unknown) => {
+  ipcMain.handle("fast-sub-client:unsubscribe-job-events", (event, subscriptionId: unknown) => {
     const id = String(subscriptionId);
-    subscriptions.get(id)?.();
-    subscriptions.delete(id);
+    const key = `${event.sender.id}:${id}`;
+    subscriptions.get(key)?.();
+    subscriptions.delete(key);
     return true;
   });
 

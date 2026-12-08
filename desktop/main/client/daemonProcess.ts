@@ -44,10 +44,14 @@ function isReadyJson(value: unknown): value is ReadyJson {
 export class DaemonProcessManager {
   private child: ChildProcess | null = null;
   private session: DaemonSession | null = null;
+  private starting: Promise<DaemonSession> | null = null;
 
   async ensureStarted(): Promise<DaemonSession> {
     if (this.session) {
       return this.session;
+    }
+    if (this.starting) {
+      return this.starting;
     }
     const attached = this.attachedSession();
     if (attached) {
@@ -55,7 +59,10 @@ export class DaemonProcessManager {
       this.session = attached;
       return attached;
     }
-    return this.startOwnedDaemon();
+    this.starting = this.startOwnedDaemon().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
   }
 
   async repair(): Promise<DaemonSession> {
@@ -65,10 +72,17 @@ export class DaemonProcessManager {
   }
 
   async stop(): Promise<void> {
-    const session = this.session;
+    const pending = this.starting;
     if (this.child && !this.child.killed) {
       this.child.kill();
     }
+    if (pending) {
+      await pending.catch(() => undefined);
+      if (this.child && !this.child.killed) {
+        this.child.kill();
+      }
+    }
+    const session = this.session;
     if (session?.owned && session.pid > 0 && process.platform === "win32") {
       await killWindowsProcessTree(session.pid).catch(() => undefined);
     }
@@ -109,19 +123,39 @@ export class DaemonProcessManager {
       }
     });
     return new Promise((resolvePromise, reject) => {
+      let settled = false;
+      const failStartup = (err: unknown) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          if (this.child === child) {
+            this.child = null;
+            this.session = null;
+          }
+          reject(err);
+        }
+      };
       const timeout = setTimeout(() => {
-        reject(uiError("daemon_ready_timeout", "本地服务启动超时", stderrTail.join("\n") || "fast-sub-go 没有及时输出 ready JSON。"));
         child.kill();
+        failStartup(uiError("daemon_ready_timeout", "本地服务启动超时", stderrTail.join("\n") || "fast-sub-go 没有及时输出 ready JSON。"));
       }, 15000);
       if (!child.stdout) {
-        reject(uiError("daemon_ready_invalid", "本地服务握手无效", "fast-sub-go stdout 不可用。"));
+        child.kill();
+        failStartup(uiError("daemon_ready_invalid", "本地服务握手无效", "fast-sub-go stdout 不可用。"));
         return;
       }
       const rl = createInterface({ input: child.stdout });
+      child.once("error", (error) => {
+        failStartup(uiError("daemon_exited_early", "本地服务启动失败", `${daemon.label}: ${error instanceof Error ? error.message : String(error)}`));
+      });
       child.once("exit", (code) => {
-        if (!this.session) {
-          clearTimeout(timeout);
-          reject(uiError("daemon_exited_early", "本地服务提前退出", `${daemon.label} exited with code ${code}. ${stderrTail.join("\n")}`));
+        if (!settled) {
+          failStartup(uiError("daemon_exited_early", "本地服务提前退出", `${daemon.label} exited with code ${code}. ${stderrTail.join("\n")}`));
+          return;
+        }
+        if (this.child === child) {
+          this.child = null;
+          this.session = null;
         }
       });
       rl.once("line", (line) => {
@@ -129,8 +163,8 @@ export class DaemonProcessManager {
         try {
           const parsed = JSON.parse(line) as unknown;
           if (!isReadyJson(parsed)) {
-            reject(uiError("daemon_ready_invalid", "本地服务握手无效", "ready JSON schema 不符合预期。"));
             child.kill();
+            failStartup(uiError("daemon_ready_invalid", "本地服务握手无效", "ready JSON schema 不符合预期。"));
             return;
           }
           const session: DaemonSession = {
@@ -140,12 +174,13 @@ export class DaemonProcessManager {
             pid: parsed.pid,
             owned: true
           };
+          settled = true;
           this.session = session;
           daemonTransportLog("daemon.ready", { baseUrl: session.baseUrl, pid: session.pid, owned: session.owned });
           resolvePromise(session);
         } catch (error) {
-          reject(uiError("daemon_ready_invalid", "本地服务握手无效", error instanceof Error ? error.message : String(error)));
           child.kill();
+          failStartup(uiError("daemon_ready_invalid", "本地服务握手无效", error instanceof Error ? error.message : String(error)));
         }
       });
     });
@@ -189,7 +224,7 @@ function resolveDaemonCommand(): DaemonCommand | null {
 }
 
 async function scrubbedEnv(): Promise<NodeJS.ProcessEnv> {
-  const keep = ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "FAST_SUB_HOME", "FAST_SUB_CONFIG", "FAST_SUB_GO_CONFIG", "GOCACHE", "GOMODCACHE", "GOPATH"];
+  const keep = ["PATH", "Path", "HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMPDIR", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "FAST_SUB_HOME", "FAST_SUB_MODEL_STORE_DIR", "FAST_SUB_CONFIG", "FAST_SUB_GO_CONFIG", "GOCACHE", "GOMODCACHE", "GOPATH"];
   const env: NodeJS.ProcessEnv = {};
   for (const key of keep) {
     if (process.env[key]) {

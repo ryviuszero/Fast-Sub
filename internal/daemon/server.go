@@ -39,6 +39,7 @@ type Server struct {
 	configMu      sync.Mutex
 	runtimeConfig configView
 	secrets       *transientSecretStore
+	shutdownDone  chan struct{}
 }
 
 func New(cfg Config) (*Server, error) {
@@ -59,14 +60,20 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, manager: manager, mux: http.NewServeMux(), secrets: newTransientSecretStore()}
+	s := &Server{
+		cfg:          cfg,
+		manager:      manager,
+		mux:          http.NewServeMux(),
+		secrets:      newTransientSecretStore(),
+		shutdownDone: make(chan struct{}),
+	}
 	s.runtimeConfig = s.defaultConfigView()
 	s.routes()
 	return s, nil
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.noCORS(s.mux)
+	return s.mux
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +95,7 @@ func (s *Server) ListenAndServe(ctx context.Context) (contracts.Ready, error) {
 	}
 	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
+		defer close(s.shutdownDone)
 		<-ctx.Done()
 		s.manager.Shutdown()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -98,6 +106,13 @@ func (s *Server) ListenAndServe(ctx context.Context) (contracts.Ready, error) {
 		_ = server.Serve(listener)
 	}()
 	return ready, nil
+}
+
+// Wait blocks until ListenAndServe completes graceful shutdown after ctx cancellation.
+func (s *Server) Wait() {
+	if s.shutdownDone != nil {
+		<-s.shutdownDone
+	}
 }
 
 func (s *Server) routes() {
@@ -120,12 +135,6 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
-}
-
-func (s *Server) noCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r)
-	})
 }
 
 func newToken() string {

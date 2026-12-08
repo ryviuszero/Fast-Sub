@@ -314,7 +314,10 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
         targetLanguage: config.targetLanguage,
         providerId: config.asrProvider,
         modelId: config.asrModel,
-        remoteUploadConfirmed: false
+        remoteUploadConfirmed: false,
+        device: config.device,
+        keepTempFiles: config.keepTempFiles,
+        wordTimestamps: config.wordTimestamps ? "on" : "off"
       };
       const burnJob = repairJobPathFromRequest(await client.createJob(request), request);
       activeBatchJobIdsRef.current = [...activeBatchJobIdsRef.current, burnJob.id];
@@ -755,7 +758,10 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
         translationProviderId: outputTypeNeedsTranslation(config.outputType) ? config.translationProvider : undefined,
         translationModelId: outputTypeNeedsTranslation(config.outputType) ? translationModelForRequest(config) : undefined,
         translationUploadConfirmed: outputTypeNeedsTranslation(config.outputType) ? translationUploadConfirmed : false,
-        remoteUploadConfirmed
+        remoteUploadConfirmed,
+        device: config.device,
+        keepTempFiles: config.keepTempFiles,
+        wordTimestamps: config.wordTimestamps ? "on" : "off"
       };
       createdJobs.push(repairJobPathFromRequest(await client.createJob(request), request));
     }
@@ -807,7 +813,10 @@ export function App({ client: providedClient }: { client?: FastSubClient }) {
       providerId: type === "burn_in" ? config.asrProvider : config.translationProvider,
       modelId: type === "burn_in" ? config.asrModel : translationModelForRequest(config),
       translationUploadConfirmed: Boolean(translationRemoteProvider) ? confirmedRemoteUpload : false,
-      remoteUploadConfirmed: type === "translate_srt" && Boolean(translationRemoteProvider) ? confirmedRemoteUpload : false
+      remoteUploadConfirmed: type === "translate_srt" && Boolean(translationRemoteProvider) ? confirmedRemoteUpload : false,
+      device: config.device,
+      keepTempFiles: config.keepTempFiles,
+      wordTimestamps: config.wordTimestamps ? "on" : "off"
     };
     setCompletionReturnScreen(type === "burn_in" ? "tool-burn-in" : "tool-translate");
     const job = repairJobPathFromRequest(await client.createJob(request), request);

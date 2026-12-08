@@ -2,9 +2,7 @@
 package ffmpeg
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	fserrors "fast-sub/internal/errors"
+	"fast-sub/internal/procutil"
 )
 
 const defaultTailLimit = 8192
@@ -101,29 +100,12 @@ type completedProcess struct {
 }
 
 func runCommand(ctx context.Context, name string, args []string, tailLimit int) completedProcess {
-	cmd := exec.CommandContext(ctx, name, args...)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	exitCode := 0
-	if err != nil {
-		exitCode = 1
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		}
-	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
+	completed := procutil.Run(ctx, name, args, nil, tailLimit)
 	return completedProcess{
-		Stdout:   tail(stdout.String(), tailLimit),
-		Stderr:   tail(stderr.String(), tailLimit),
-		ExitCode: exitCode,
-		Err:      err,
+		Stdout:   completed.Stdout,
+		Stderr:   completed.Stderr,
+		ExitCode: completed.ExitCode,
+		Err:      completed.Err,
 	}
 }
 
@@ -136,13 +118,6 @@ func processMessage(completed completedProcess) string {
 		message = fmt.Sprintf("process exited with code %d", completed.ExitCode)
 	}
 	return fserrors.Redact(message)
-}
-
-func tail(value string, limit int) string {
-	if limit <= 0 || len(value) <= limit {
-		return value
-	}
-	return value[len(value)-limit:]
 }
 
 func firstLine(value string) string {

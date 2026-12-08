@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -460,7 +461,7 @@ func TestServer_TransientSecretRefFeedsRunnerWithoutPersistence(t *testing.T) {
 		Model:         "gpt-4o-transcribe",
 		Options:       map[string]any{"api_key_secret_ref": envelope.Result.SecretRef},
 	}, "")
-	if resp.StatusCode != http.StatusInternalServerError || !bytes.Contains(body, []byte("secret_ref_consumed")) {
+	if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(body, []byte("secret_ref_consumed")) {
 		t.Fatalf("reused secret ref status=%d body=%s", resp.StatusCode, body)
 	}
 }
@@ -471,10 +472,13 @@ func TestServer_ProviderSecretRuntimeEnvIsScoped(t *testing.T) {
 		Env: func(key string) string {
 			return "outer-" + key
 		},
-	}, "api-openai-chat", "sk-chat-secret")
+	}, "api-openai-chat", "MY_CUSTOM_CHAT_KEY", "sk-chat-secret")
 
 	if got := cfg.Env("FAST_SUB_OPENAI_CHAT_API_KEY"); got != "sk-chat-secret" {
 		t.Fatalf("chat key env = %q", got)
+	}
+	if got := cfg.Env("MY_CUSTOM_CHAT_KEY"); got != "sk-chat-secret" {
+		t.Fatalf("custom alias key env = %q", got)
 	}
 	if got := cfg.Env("OPENAI_API_KEY"); got != "sk-chat-secret" {
 		t.Fatalf("legacy openai key env = %q", got)
@@ -838,3 +842,65 @@ func readSSEPrefix(t *testing.T, body io.Reader, untilEvent string) string {
 		}
 	}
 }
+
+func TestServer_ConcurrentConfigReadWrite(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	s, err := New(Config{
+		Token:          "test-token",
+		JobRoot:        root,
+		ConfigPath:     filepath.Join(root, "fast-sub.toml"),
+		MaxRunningJobs: 1,
+		Runner:         fakeRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				if (worker+i)%2 == 0 {
+					lang := "ja"
+					device := "cpu"
+					if i%2 == 1 {
+						lang = "en"
+						device = "auto"
+					}
+					patch := map[string]any{
+						"language": lang,
+						"device":   device,
+						"api_providers": map[string]any{
+							"api-openai-chat": map[string]any{
+								"openai_model": "gpt-4o-mini",
+							},
+						},
+					}
+					resp, body := request(t, srv.URL, http.MethodPatch, "/v1/config", "test-token", patch, "")
+					if resp.StatusCode != http.StatusOK || !json.Valid(body) {
+						errs <- fserrors.New("bad_patch", "test", string(body), "", nil)
+						return
+					}
+				} else {
+					resp, body := request(t, srv.URL, http.MethodGet, "/v1/config", "test-token", nil, "")
+					if resp.StatusCode != http.StatusOK || !json.Valid(body) {
+						errs <- fserrors.New("bad_get", "test", string(body), "", nil)
+						return
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for testErr := range errs {
+		t.Fatal(testErr)
+	}
+}
+

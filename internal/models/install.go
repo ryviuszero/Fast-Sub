@@ -124,6 +124,9 @@ func (s Store) Install(ctx context.Context, entry ManifestEntry, opts InstallOpt
 		var lastErr error
 		var attemptErrors []string
 		for _, candidate := range file.downloadURLs() {
+			if ctx.Err() != nil {
+				return InstallResult{}, classifyInstallError(command, ctx.Err())
+			}
 			if opts.Log != nil {
 				opts.Log("info", fmt.Sprintf("Downloading %s from %s", file.Path, sourceLabel(candidate)))
 			}
@@ -144,6 +147,9 @@ func (s Store) Install(ctx context.Context, entry ManifestEntry, opts InstallOpt
 				},
 			})
 			if err != nil {
+				if ctx.Err() != nil {
+					return InstallResult{}, classifyInstallError(command, ctx.Err())
+				}
 				lastErr = err
 				attemptErrors = append(attemptErrors, fmt.Sprintf("%s: %s", sourceLabel(candidate), err.Error()))
 				if opts.Log != nil {
@@ -157,7 +163,7 @@ func (s Store) Install(ctx context.Context, entry ManifestEntry, opts InstallOpt
 				attemptErrors = append(attemptErrors, fmt.Sprintf("%s: sha256 read failed: %s", sourceLabel(candidate), err.Error()))
 				continue
 			}
-			if actual != file.SHA256 {
+			if !strings.EqualFold(actual, file.SHA256) {
 				_ = os.Remove(partPath)
 				_ = os.Remove(partPath + ".meta.json")
 				lastErr = fmt.Errorf("downloaded sha256 mismatch for %s: expected %s, got %s", file.Path, file.SHA256, actual)
@@ -182,6 +188,7 @@ func (s Store) Install(ctx context.Context, entry ManifestEntry, opts InstallOpt
 				attemptErrors = append(attemptErrors, fmt.Sprintf("%s: %s", sourceLabel(candidate), lastErr.Error()))
 				continue
 			}
+			_ = os.Remove(partPath + ".meta.json")
 			if opts.Log != nil {
 				opts.Log("info", fmt.Sprintf("Downloaded and verified %s from %s", file.Path, sourceLabel(candidate)))
 			}
@@ -238,7 +245,7 @@ func downloadedBefore(files []PlanFile, count int) int64 {
 
 func isVerifiedFile(path, expectedSHA256 string) bool {
 	actual, err := sha256File(path)
-	return err == nil && actual == expectedSHA256
+	return err == nil && strings.EqualFold(actual, expectedSHA256)
 }
 
 func removeMismatchedFile(path, expectedSHA256 string) error {
@@ -256,7 +263,7 @@ func removeMismatchedFile(path, expectedSHA256 string) error {
 	if err != nil {
 		return fmt.Errorf("verify staged file: %w", err)
 	}
-	if actual == expectedSHA256 {
+	if strings.EqualFold(actual, expectedSHA256) {
 		return nil
 	}
 	if err := os.Remove(path); err != nil {
@@ -284,8 +291,9 @@ func (s Store) Plan(entry ManifestEntry) (InstallPlan, error) {
 			})
 		}
 	} else {
-		file := ManifestFile{Path: singleFilename(entry), SizeBytes: entry.SizeBytes, SHA256: entry.SHA256, URLs: entry.URLs}
-		files = append(files, PlanFile{Path: file.Path, SizeBytes: file.SizeBytes, SHA256: file.SHA256, URLs: redactURLs(file.URLs), DownloadURLs: file.URLs})
+		urls := withMirrorURLs(entry.URLs)
+		file := ManifestFile{Path: singleFilename(entry), SizeBytes: entry.SizeBytes, SHA256: entry.SHA256, URLs: urls}
+		files = append(files, PlanFile{Path: file.Path, SizeBytes: file.SizeBytes, SHA256: file.SHA256, URLs: redactURLs(urls), DownloadURLs: urls})
 	}
 	requiredDisk := entry.MinDiskFreeBytes
 	if requiredDisk == 0 {
@@ -328,11 +336,14 @@ func (s Store) acquireLock(entry ManifestEntry, stale time.Duration) (func(), er
 		return nil, fmt.Errorf("create model install lock: %w", err)
 	}
 	info, statErr := os.Stat(lockPath)
-	if pid := readLockPID(lockPath); pid > 0 && !processExists(pid) {
-		if removeErr := os.Remove(lockPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			return nil, fmt.Errorf("remove stale model install lock for dead pid %d: %w", pid, removeErr)
+	if pid := readLockPID(lockPath); pid > 0 {
+		if !processExists(pid) {
+			if removeErr := os.Remove(lockPath); removeErr != nil && !os.IsNotExist(removeErr) {
+				return nil, fmt.Errorf("remove stale model install lock for dead pid %d: %w", pid, removeErr)
+			}
+			return s.acquireLock(entry, stale)
 		}
-		return s.acquireLock(entry, stale)
+		return nil, fmt.Errorf("model install lock is held for %s", entry.ID)
 	}
 	if statErr == nil && time.Since(info.ModTime()) > stale {
 		if removeErr := os.Remove(lockPath); removeErr != nil && !os.IsNotExist(removeErr) {

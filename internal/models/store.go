@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -72,7 +73,13 @@ func DefaultStore() Store {
 	if base := os.Getenv("XDG_DATA_HOME"); base != "" {
 		return Store{Root: filepath.Join(base, "fast-sub", "models")}
 	}
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		home = strings.TrimSpace(os.Getenv("HOME"))
+	}
+	if home == "" {
+		home = os.TempDir()
+	}
 	return Store{Root: filepath.Join(home, ".local", "share", "fast-sub", "models")}
 }
 
@@ -319,6 +326,9 @@ func sha256File(path string) (string, error) {
 }
 
 func classifyInstallError(command string, err error) *fserrors.AppError {
+	if errors.Is(err, context.Canceled) {
+		return fserrors.New(fserrors.CodeCanceled, command, "model install was canceled", "", nil)
+	}
 	message := err.Error()
 	lower := strings.ToLower(message)
 	code := fserrors.CodeDownloadFailed

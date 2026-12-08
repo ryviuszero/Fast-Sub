@@ -31,13 +31,16 @@ func sanitizeAny(value any) any {
 	}
 	var decoded any
 	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
-		return value
+		return map[string]any{"message": "[redacted]"}
 	}
 	return decoded
 }
 
 func secretKey(key string) bool {
 	lower := strings.ToLower(key)
+	if lower == "api_key_env" || lower == "api_key_alias" {
+		return false
+	}
 	return strings.Contains(lower, "token") ||
 		strings.Contains(lower, "secret") ||
 		strings.Contains(lower, "api_key") ||

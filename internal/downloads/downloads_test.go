@@ -213,3 +213,107 @@ func TestHTTPBackendRedactsMalformedURLInErrors(t *testing.T) {
 		t.Fatalf("error leaked malformed URL secret: %s", message)
 	}
 }
+
+func TestHTTPBackendInterruptedDownloadPersistsMetadataAndResumes(t *testing.T) {
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		if r.Method == http.MethodHead {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Content-Length", "36")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:10])
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			// Abort connection early so client observes unexpected EOF after writing 10 bytes.
+			if hijacker, ok := w.(http.Hijacker); ok {
+				conn, _, err := hijacker.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
+		if r.Header.Get("Range") != "bytes=10-" {
+			t.Fatalf("expected Range bytes=10-, got %q", r.Header.Get("Range"))
+		}
+		w.Header().Set("Content-Range", "bytes 10-35/36")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[10:])
+	}))
+	defer server.Close()
+
+	part := filepath.Join(t.TempDir(), "model.bin.part")
+	if _, err := (HTTPBackend{}).Download(context.Background(), Request{URL: server.URL, PartPath: part}); err == nil {
+		t.Fatal("expected first interrupted download to fail")
+	}
+	meta, err := readMetadata(part)
+	if err != nil || meta.ETag != `"v1"` {
+		t.Fatalf("expected metadata persisted before body EOF, got meta=%#v err=%v", meta, err)
+	}
+
+	result, err := (HTTPBackend{}).Download(context.Background(), Request{URL: server.URL, PartPath: part})
+	if err != nil {
+		t.Fatalf("second download failed: %v", err)
+	}
+	if !result.Resumed {
+		t.Fatalf("expected second download to resume, got %#v", result)
+	}
+	got, err := os.ReadFile(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("got %q, want %q", got, payload)
+	}
+}
+
+func TestHTTPBackendRestartsOn416RangeNotSatisfiable(t *testing.T) {
+	payload := []byte("fresh-payload")
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		if r.Method == http.MethodHead {
+			return
+		}
+		requests = append(requests, r.Header.Get("Range"))
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	part := filepath.Join(t.TempDir(), "model.bin.part")
+	if err := os.WriteFile(part, []byte("oversized-stale-partial-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMetadata(part, metadata{URL: server.URL, ETag: `"v1"`}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := (HTTPBackend{}).Download(context.Background(), Request{URL: server.URL, PartPath: part})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Resumed || !result.Restarted {
+		t.Fatalf("expected restart after 416, got %#v", result)
+	}
+	if len(requests) != 2 || requests[0] == "" || requests[1] != "" {
+		t.Fatalf("expected ranged GET then clean GET, got %#v", requests)
+	}
+	got, err := os.ReadFile(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("got %q, want %q", got, payload)
+	}
+}
+

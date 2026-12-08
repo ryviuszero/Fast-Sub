@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -37,6 +38,13 @@ app.add_typer(providers_app, name="providers")
 __all__ = ["SubGenError", "app", "auto_media", "main", "transcribe_media", "translate_srt"]
 
 
+def _should_load_dotenv() -> bool:
+    return (
+        os.getenv("FAST_SUB_NO_DOTENV") != "1"
+        and os.getenv("FAST_SUB_PACKAGED_RUNTIME_ONLY") != "1"
+    )
+
+
 def _package_version() -> str:
     try:
         return version("fast-sub")
@@ -65,12 +73,14 @@ def root_callback(
 ) -> None:
     """Fast local subtitles for video."""
     del version_flag
-    load_dotenv()
+    if _should_load_dotenv():
+        load_dotenv()
 
 
 def main() -> None:
     """Run the Fast Sub CLI."""
-    load_dotenv()
+    if _should_load_dotenv():
+        load_dotenv()
     if _should_use_command_app(sys.argv[1:]):
         app()
         return

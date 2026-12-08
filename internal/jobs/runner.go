@@ -150,8 +150,9 @@ func (r DefaultRunner) runModelInstall(ctx context.Context, req CreateRequest, e
 	}
 	emitProgress(emit, "validating", 5)
 	emitModelInstallLog(emit, "info", "准备安装模型 "+modelID)
+	lastPercent := -1
 	installResult, appErr := store.Install(ctx, entry, models.InstallOptions{
-		StaleLockDuration: 90 * time.Second,
+		StaleLockDuration: 0,
 		Progress: func(progress models.Progress) {
 			percent := 10
 			if progress.OverallTotal > 0 {
@@ -160,6 +161,10 @@ func (r DefaultRunner) runModelInstall(ctx context.Context, req CreateRequest, e
 			if percent > 90 {
 				percent = 90
 			}
+			if percent == lastPercent {
+				return
+			}
+			lastPercent = percent
 			emit(ProgressUpdate("installing_model", percent))
 		},
 		Log: func(level string, message string) {
@@ -274,7 +279,6 @@ func scaleProgress(emit func(Update), minPercent, maxPercent int) func(Update) {
 		if update.Percent != nil {
 			scaled := minPercent + ((*update.Percent) * (maxPercent - minPercent) / 100)
 			update.Percent = &scaled
-			update.Stage = update.Stage
 			update.Event.Data = map[string]any{"stage": update.Stage, "percent": scaled}
 		}
 		emit(update)

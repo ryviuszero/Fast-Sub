@@ -154,9 +154,9 @@ function mapJob(value: unknown): JobDetail {
   const rawStatus = str(item.status, "queued");
   const inputPath = str(item.input_path, "");
   const outputPath = str(item.output_path, "");
-  const result = mapResult(item.result, outputPath, { inputPath, type });
   const finishedAt = str(item.finished_at, "");
-  const status = normalizeJobStatus(rawStatus, finishedAt, result);
+  const status = normalizeJobStatus(rawStatus, finishedAt);
+  const result = mapResult(item.result, status === "succeeded" ? outputPath : "", { inputPath, type });
   const provider = str(item.provider, "");
   const model = str(item.model, "");
   return {
@@ -182,25 +182,14 @@ function mapJob(value: unknown): JobDetail {
   };
 }
 
-function normalizeJobStatus(status: string, finishedAt: string, result?: JobResult): JobDetail["status"] {
+function normalizeJobStatus(status: string, finishedAt: string): JobDetail["status"] {
   const normalized = (status === "created" ? "queued" : status) as JobDetail["status"];
   if (normalized === "queued" || normalized === "running" || normalized === "canceling") {
-    if (finishedAt || hasPersistedResultOutput(result)) {
+    if (finishedAt) {
       return "succeeded";
     }
   }
   return normalized;
-}
-
-function hasPersistedResultOutput(result?: JobResult): boolean {
-  if (!result?.subtitlePath) {
-    return false;
-  }
-  try {
-    return existsSync(result.subtitlePath);
-  } catch {
-    return false;
-  }
 }
 
 function mapResult(value: unknown, fallbackOutput = "", repairContext: { inputPath?: string; type?: string } = {}): JobResult | undefined {
@@ -296,9 +285,12 @@ function providerName(id: string): string {
 export class MainDaemonFastSubClient {
   private nativeDependenciesSynced = false;
   private pendingNativeDependencyRepair = false;
-  private readonly secretStore = new SafeStorageSecretStore(defaultSecretStorePath());
+  private lastSyncedFFmpegDir: string | null = null;
 
-  constructor(private readonly processManager: DaemonProcessManager) {}
+  constructor(
+    private readonly processManager: DaemonProcessManager,
+    private readonly secretStore: SafeStorageSecretStore = new SafeStorageSecretStore(defaultSecretStorePath())
+  ) {}
 
   async health(): Promise<HealthStatus> {
     try {
@@ -332,6 +324,7 @@ export class MainDaemonFastSubClient {
     let health = initialHealth;
     if (this.pendingNativeDependencyRepair && !hasActiveJobs(jobs)) {
       await this.processManager.repair().catch(() => undefined);
+      this.lastSyncedFFmpegDir = ffmpeg.binDir ?? "";
       this.nativeDependenciesSynced = true;
       this.pendingNativeDependencyRepair = false;
       health = await this.health();
@@ -364,6 +357,8 @@ export class MainDaemonFastSubClient {
 
   async repairDaemon(): Promise<EnvironmentStatus> {
     await this.processManager.repair();
+    const ffmpeg = await checkFFmpegAvailable();
+    this.lastSyncedFFmpegDir = ffmpeg.binDir ?? "";
     this.nativeDependenciesSynced = true;
     this.pendingNativeDependencyRepair = false;
     return this.getEnvironmentStatus();
@@ -373,6 +368,7 @@ export class MainDaemonFastSubClient {
     const ffmpeg = await installFFmpegWithPackageManager(manager);
     if (ffmpeg.available) {
       await this.processManager.repair().catch(() => undefined);
+      this.lastSyncedFFmpegDir = ffmpeg.binDir ?? "";
       this.nativeDependenciesSynced = true;
       this.pendingNativeDependencyRepair = false;
     }
@@ -383,6 +379,7 @@ export class MainDaemonFastSubClient {
     const ffmpeg = await installFFmpeg();
     if (ffmpeg.available) {
       await this.processManager.repair().catch(() => undefined);
+      this.lastSyncedFFmpegDir = ffmpeg.binDir ?? "";
       this.nativeDependenciesSynced = true;
       this.pendingNativeDependencyRepair = false;
     }
@@ -395,6 +392,7 @@ export class MainDaemonFastSubClient {
       throw uiError("invalid_ffmpeg_directory", "FFmpeg / FFprobe 目录不可用", ffmpeg.message ?? "请选择同时包含 ffmpeg 和 ffprobe 的目录。", "重新选择目录");
     }
     await this.processManager.repair().catch(() => undefined);
+    this.lastSyncedFFmpegDir = ffmpeg.binDir ?? "";
     this.nativeDependenciesSynced = true;
     this.pendingNativeDependencyRepair = false;
     return this.getEnvironmentStatus();
@@ -403,6 +401,7 @@ export class MainDaemonFastSubClient {
   async clearFFmpegDirectory(): Promise<EnvironmentStatus> {
     await clearFFmpegDirectory();
     await this.processManager.repair().catch(() => undefined);
+    this.lastSyncedFFmpegDir = null;
     this.nativeDependenciesSynced = false;
     return this.getEnvironmentStatus();
   }
@@ -520,8 +519,8 @@ export class MainDaemonFastSubClient {
       translation_model: request.translationModelId,
       translation_upload_confirmed: request.translationUploadConfirmed ?? false,
       target_language: request.targetLanguage ?? "zh",
-      keep_temp: false,
-      device: "auto"
+      keep_temp: Boolean(request.keepTempFiles),
+      device: request.device === "gpu" ? "cuda" : (request.device ?? "auto")
     };
     if (request.providerId === "api-openai-transcription") {
       const secretRef = await this.createProviderSecretRef("api-openai-transcription");
@@ -550,7 +549,7 @@ export class MainDaemonFastSubClient {
       translation_provider: request.translationProviderId,
       translation_model: request.translationModelId,
       translation_upload_confirmed: request.translationUploadConfirmed ?? false,
-      word_timestamps: request.outputType === "original_srt" ? "off" : "auto",
+      word_timestamps: request.wordTimestamps ?? (request.outputType === "original_srt" ? "off" : "auto"),
       options
     };
     try {
@@ -568,14 +567,22 @@ export class MainDaemonFastSubClient {
   }
 
   private async syncNativeDependenciesForJobs(): Promise<void> {
-    if (this.nativeDependenciesSynced) {
-      return;
-    }
     const ffmpeg = await checkFFmpegAvailable();
     if (!ffmpeg.available || ffmpeg.installing) {
       throw uiError("native_dependency_missing", "需要 FFmpeg / FFprobe", "当前任务需要 FFmpeg / FFprobe 读取媒体、提取音频或烧录字幕。请选择已有目录或手动下载后重试。", "配置 FFmpeg");
     }
-    await this.processManager.repair().catch(() => undefined);
+    const currentDir = ffmpeg.binDir ?? "";
+    if (this.nativeDependenciesSynced && this.lastSyncedFFmpegDir === currentDir && !this.pendingNativeDependencyRepair) {
+      return;
+    }
+    if (this.pendingNativeDependencyRepair || (this.lastSyncedFFmpegDir !== null && this.lastSyncedFFmpegDir !== currentDir)) {
+      const jobs = await this.listJobs().catch(() => [] as JobSummary[]);
+      if (!hasActiveJobs(jobs)) {
+        await this.processManager.repair().catch(() => undefined);
+        this.pendingNativeDependencyRepair = false;
+      }
+    }
+    this.lastSyncedFFmpegDir = currentDir;
     this.nativeDependenciesSynced = true;
   }
 
@@ -769,7 +776,16 @@ async function streamSSE(session: DaemonSession, jobId: string, lastEventId: str
       } else if (line.startsWith("data:")) {
         data += line.slice(5).trim();
       } else if (line.trim() === "") {
-        const parsed = data ? JSON.parse(data) as unknown : {};
+        let parsed: unknown = {};
+        if (data) {
+          try {
+            parsed = JSON.parse(data) as unknown;
+          } catch {
+            data = "";
+            eventType = "heartbeat";
+            continue;
+          }
+        }
         await onEvent(eventType, parsed);
         data = "";
         eventType = "heartbeat";
@@ -859,12 +875,13 @@ function configPatch(patch: Partial<ConfigViewModel>): Record<string, unknown> {
   if (patch.wordTimestamps !== undefined) out.word_timestamps = patch.wordTimestamps;
   if (patch.folderScanIncludeSubfolders !== undefined) out.folder_scan_include_subfolders = patch.folderScanIncludeSubfolders;
   if (patch.folderScanMaxFiles !== undefined) out.folder_scan_max_files = patch.folderScanMaxFiles;
-  if (patch.openAIBaseUrl !== undefined || patch.openAIModel !== undefined || patch.openAIUploadFormat !== undefined || patch.apiKeyAlias !== undefined) {
+  if (patch.openAIBaseUrl !== undefined || patch.openAIModel !== undefined || patch.openAIUploadFormat !== undefined || patch.apiKeyAlias !== undefined || patch.apiKeyStatus !== undefined) {
     out.openai_compatible = {
       base_url: patch.openAIBaseUrl,
       model: patch.openAIModel,
       upload_format: patch.openAIUploadFormat,
-      api_key_alias: patch.apiKeyAlias
+      api_key_alias: patch.apiKeyAlias,
+      api_key_status: patch.apiKeyStatus
     };
   }
   if (patch.apiProviderConfigs !== undefined) {
@@ -872,7 +889,8 @@ function configPatch(patch: Partial<ConfigViewModel>): Record<string, unknown> {
       base_url: cfg.openAIBaseUrl,
       model: cfg.openAIModel,
       upload_format: cfg.openAIUploadFormat,
-      api_key_alias: cfg.apiKeyAlias
+      api_key_alias: cfg.apiKeyAlias,
+      api_key_status: cfg.apiKeyStatus
     }]));
   }
   return out;

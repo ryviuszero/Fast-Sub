@@ -18,6 +18,7 @@ import (
 
 type Manager struct {
 	mu         sync.Mutex
+	saveMu     sync.Mutex
 	ctx        context.Context
 	cancel     context.CancelFunc
 	runningWG  sync.WaitGroup
@@ -132,6 +133,10 @@ func (m *Manager) Create(req CreateRequest) (*Job, *fserrors.AppError) {
 	m.requests[id] = req
 	m.mu.Unlock()
 	if err := m.ensureJobFiles(id, req); err != nil {
+		m.mu.Lock()
+		delete(m.jobs, id)
+		delete(m.requests, id)
+		m.mu.Unlock()
 		return nil, fserrors.New(fserrors.CodeInvalidInput, "create_job", err.Error(), "", nil)
 	}
 	m.appendEvent(id, events.TypeCreated, map[string]any{"status": StatusCreated})

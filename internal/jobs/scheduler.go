@@ -38,12 +38,13 @@ func (m *Manager) schedule() {
 		m.mu.Unlock()
 		m.appendEvent(id, events.TypeStarted, map[string]any{"status": StatusRunning})
 		_ = m.saveJob(id)
-		go m.run(ctx, id, req)
+		go m.run(ctx, cancel, id, req)
 	}
 }
 
-func (m *Manager) run(ctx context.Context, id string, req CreateRequest) {
+func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, id string, req CreateRequest) {
 	defer m.runningWG.Done()
+	defer cancel()
 	job, _ := m.Get(id)
 	result, appErr := m.runner.RunJob(ctx, *job, req, func(update Update) {
 		m.appendEvent(id, update.Event.Type, update.Event.Data)
@@ -55,6 +56,7 @@ func (m *Manager) run(ctx context.Context, id string, req CreateRequest) {
 		}
 	})
 	m.mu.Lock()
+	delete(m.requests, id)
 	current := m.jobs[id]
 	if current == nil {
 		m.mu.Unlock()

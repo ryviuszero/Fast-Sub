@@ -15,6 +15,7 @@ import (
 
 	appconfig "fast-sub/internal/config"
 	"fast-sub/internal/models"
+	"fast-sub/internal/procutil"
 )
 
 const (
@@ -92,6 +93,7 @@ type Check struct {
 
 // RuntimeConfig supplies injectable static discovery hooks.
 type RuntimeConfig struct {
+	ConfigPath    string
 	Env           func(string) string
 	LookPath      func(string) (string, error)
 	Stat          func(string) (os.FileInfo, error)
@@ -480,7 +482,7 @@ func checkAlwaysAvailable(_ context.Context, _ RuntimeConfig, metadata Metadata)
 }
 
 func loadProviderConfig(cfg RuntimeConfig, providerID string) (appconfig.OpenAIProviderConfig, string, error) {
-	loaded, path, err := appconfig.Load("", cfg.Env)
+	loaded, path, err := appconfig.Load(cfg.ConfigPath, cfg.Env)
 	if err != nil {
 		return appconfig.OpenAIProviderConfig{}, path, err
 	}
@@ -904,12 +906,11 @@ func envFirst(cfg RuntimeConfig, keys ...string) string {
 }
 
 func runCommand(ctx context.Context, command string, args []string) error {
-	cmd := exec.CommandContext(ctx, command, args...)
-	cmd.Env = os.Environ()
+	env := os.Environ()
 	if os.Getenv("UV_CACHE_DIR") == "" {
-		cmd.Env = append(cmd.Env, "UV_CACHE_DIR=.uv-cache")
+		env = append(env, "UV_CACHE_DIR=.uv-cache")
 	}
-	return cmd.Run()
+	return procutil.Run(ctx, command, args, env, 4096).Err
 }
 
 func splitCommandLine(value string) []string {

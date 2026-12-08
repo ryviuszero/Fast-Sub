@@ -40,8 +40,12 @@ func (r DefaultRunner) runWhisperCPP(
 		return Result{}, appErr
 	}
 	emitProgress(emit, "transcribing", 55)
+	whisperCmd := stringOption(req, "whisper_cpp_command")
+	if r.env("FAST_SUB_PACKAGED_RUNTIME_ONLY") == "1" {
+		whisperCmd = ""
+	}
 	result, appErr := whispercpp.Transcribe(ctx, whispercpp.Options{
-		Command:          stringOption(req, "whisper_cpp_command"),
+		Command:          whisperCmd,
 		AudioPath:        audioPath,
 		ModelPath:        modelPath,
 		JobDir:           jobDir,

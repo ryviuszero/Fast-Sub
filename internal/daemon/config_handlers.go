@@ -51,15 +51,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.configMu.Lock()
-		s.runtimeConfig = mergeConfigView(s.runtimeConfig, req.Patch)
-		view := s.runtimeConfig
-		s.configMu.Unlock()
-		if err := s.persistConfigView(view); err != nil {
+		next := mergeConfigView(cloneConfigView(s.runtimeConfig), req.Patch)
+		if err := s.persistConfigView(next); err != nil {
+			s.configMu.Unlock()
 			writeError(w, http.StatusInternalServerError, fserrors.New("config_write_failed", "config", "configuration could not be saved.", "Check the config file permissions and retry.", map[string]any{
 				"diagnostic": err.Error(),
 			}))
 			return
 		}
+		s.runtimeConfig = next
+		view := cloneConfigView(next)
+		s.configMu.Unlock()
 		writeOK(w, view)
 	default:
 		writeError(w, http.StatusNotFound, unknownRoute())
@@ -69,7 +71,34 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) currentConfigView() configView {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	return s.runtimeConfig
+	return cloneConfigView(s.runtimeConfig)
+}
+
+func cloneConfigView(v configView) configView {
+	v.OpenAICompatible = cloneMap(v.OpenAICompatible)
+	if v.APIProviders != nil {
+		cloned := make(map[string]any, len(v.APIProviders))
+		for providerID, raw := range v.APIProviders {
+			if nested, ok := raw.(map[string]any); ok {
+				cloned[providerID] = cloneMap(nested)
+			} else {
+				cloned[providerID] = raw
+			}
+		}
+		v.APIProviders = cloned
+	}
+	return v
+}
+
+func cloneMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 func (s *Server) defaultConfigView() configView {
@@ -291,6 +320,7 @@ func mergeConfigView(view configView, patch map[string]any) configView {
 						view.OpenAICompatible[openAIKey] = openAIValue
 					}
 				}
+				syncAliasKeyStatus(view.OpenAICompatible, typed)
 			}
 		case "api_providers":
 			if typed, ok := value.(map[string]any); ok {
@@ -303,6 +333,7 @@ func mergeConfigView(view configView, patch map[string]any) configView {
 						continue
 					}
 					current, _ := view.APIProviders[providerID].(map[string]any)
+					current = cloneMap(current)
 					if current == nil {
 						current = map[string]any{}
 					}
@@ -311,12 +342,22 @@ func mergeConfigView(view configView, patch map[string]any) configView {
 							current[openAIKey] = openAIValue
 						}
 					}
+					syncAliasKeyStatus(current, providerPatch)
 					view.APIProviders[providerID] = current
 				}
 			}
 		}
 	}
 	return view
+}
+
+func syncAliasKeyStatus(target map[string]any, patch map[string]any) {
+	if _, hasExplicitStatus := patch["api_key_status"]; hasExplicitStatus {
+		return
+	}
+	if alias, ok := patch["api_key_alias"].(string); ok && alias == "" {
+		target["api_key_status"] = "missing"
+	}
 }
 
 func (s *Server) persistConfigView(view configView) error {

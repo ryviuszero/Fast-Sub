@@ -97,11 +97,27 @@ def transcribe(request: SttWorkerRequest) -> SttWorkerResponse:
 
     start = time.perf_counter()
     try:
-        model = faster_whisper.WhisperModel(
-            str(request.model_path),
-            device=device,
-            compute_type=compute_type,
-        )
+        try:
+            model = faster_whisper.WhisperModel(
+                str(request.model_path),
+                device=device,
+                compute_type=compute_type,
+            )
+        except Exception as exc:
+            if request.device == "auto" and device == "cuda":
+                fallback_compute = _resolve_compute_type(request.compute_type, "cpu")
+                warnings.append(
+                    f"CUDA initialization failed ({exc}); fell back to CPU ({fallback_compute})."
+                )
+                device = "cpu"
+                compute_type = fallback_compute
+                model = faster_whisper.WhisperModel(
+                    str(request.model_path),
+                    device=device,
+                    compute_type=compute_type,
+                )
+            else:
+                raise
         transcriber = model
         if request.batch_size > 1:
             pipeline_cls = getattr(faster_whisper, "BatchedInferencePipeline", None)
@@ -120,10 +136,16 @@ def transcribe(request: SttWorkerRequest) -> SttWorkerResponse:
             fallback_kwargs = dict(transcribe_kwargs)
             fallback_kwargs["vad_filter"] = False
             fallback_kwargs.pop("vad_parameters", None)
+            fallback_kwargs.pop("batch_size", None)
             warnings.append("No segments returned with VAD; retried with VAD disabled.")
             segments, info = _transcribe_once_with_clip_timestamp_fallback(
-                transcriber, request.audio_path, fallback_kwargs, warnings
+                model, request.audio_path, fallback_kwargs, warnings
             )
+        provider_segments = [
+            converted
+            for segment in segments
+            if (converted := _convert_segment(segment)) is not None
+        ]
     except WorkerFailure:
         raise
     except Exception as exc:
@@ -134,7 +156,6 @@ def transcribe(request: SttWorkerRequest) -> SttWorkerResponse:
         ) from exc
 
     elapsed_sec = time.perf_counter() - start
-    provider_segments = [_convert_segment(segment) for segment in segments]
     if not provider_segments:
         raise WorkerFailure("EMPTY_SEGMENTS", "faster-whisper returned no segments.")
 
@@ -174,7 +195,8 @@ def _transcribe_once_with_clip_timestamp_fallback(
             fallback_kwargs = dict(kwargs)
             fallback_kwargs["vad_filter"] = True
             warnings.append(
-                "faster-whisper required clip timestamps with VAD disabled; retried with VAD enabled."
+                "faster-whisper required clip timestamps with VAD disabled; "
+                "retried with VAD enabled."
             )
             return _transcribe_once(transcriber, audio_path, fallback_kwargs)
         raise
@@ -272,20 +294,32 @@ def _build_transcribe_kwargs(request: SttWorkerRequest) -> tuple[dict[str, Any],
     return kwargs, warnings
 
 
-def _convert_segment(segment: Any) -> SttProviderSegment:
-    words = [
-        ProviderWord(
-            start_sec=float(word.start),
-            end_sec=float(word.end),
-            text=str(getattr(word, "word", "")),
-            confidence=getattr(word, "probability", None),
+def _convert_segment(segment: Any) -> SttProviderSegment | None:
+    text = str(getattr(segment, "text", "")).strip()
+    if not text:
+        return None
+    start_sec = max(0.0, float(segment.start))
+    end_sec = float(segment.end)
+    if end_sec <= start_sec:
+        return None
+    words = []
+    for word in getattr(segment, "words", None) or []:
+        word_start = max(0.0, float(word.start))
+        word_end = max(word_start, float(word.end))
+        raw_prob = getattr(word, "probability", None)
+        confidence = max(0.0, min(1.0, float(raw_prob))) if raw_prob is not None else None
+        words.append(
+            ProviderWord(
+                start_sec=word_start,
+                end_sec=word_end,
+                text=str(getattr(word, "word", "")),
+                confidence=confidence,
+            )
         )
-        for word in (getattr(segment, "words", None) or [])
-    ]
     return SttProviderSegment(
-        start_sec=float(segment.start),
-        end_sec=float(segment.end),
-        text=str(getattr(segment, "text", "")).strip(),
+        start_sec=start_sec,
+        end_sec=end_sec,
+        text=text,
         confidence=None,
         words=words,
     )

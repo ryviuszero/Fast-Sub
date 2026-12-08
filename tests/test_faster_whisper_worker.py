@@ -313,3 +313,111 @@ def test_vad_off_retries_with_vad_when_clip_timestamps_are_required(
     assert response.warnings == [
         "faster-whisper required clip timestamps with VAD disabled; retried with VAD enabled."
     ]
+
+
+def test_batched_empty_segments_retries_unbatched_model_without_vad(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class FakeWhisperModel:
+        def __init__(self, model_path: str, *, device: str, compute_type: str) -> None:
+            pass
+
+        def transcribe(self, audio_path: str, **kwargs: object) -> tuple[object, object]:
+            calls.append(("model", dict(kwargs)))
+            return (
+                iter([SimpleNamespace(start=0.0, end=1.0, text="unbatched", words=[])]),
+                SimpleNamespace(language="en"),
+            )
+
+    class FakePipeline:
+        def __init__(self, *, model: FakeWhisperModel) -> None:
+            pass
+
+        def transcribe(self, audio_path: str, **kwargs: object) -> tuple[object, object]:
+            calls.append(("pipeline", dict(kwargs)))
+            return iter([]), SimpleNamespace(language="en")
+
+    fake_module = SimpleNamespace(
+        WhisperModel=FakeWhisperModel,
+        BatchedInferencePipeline=FakePipeline,
+    )
+    monkeypatch.setattr(worker, "_import_faster_whisper", lambda: fake_module)
+
+    response = worker.transcribe(make_request(workdir, batch_size=8, vad="normal"))
+
+    assert calls[0][0] == "pipeline"
+    assert calls[0][1]["batch_size"] == 8
+    assert calls[1][0] == "model"
+    assert calls[1][1]["vad_filter"] is False
+    assert "batch_size" not in calls[1][1]
+    assert response.segments[0].text == "unbatched"
+
+
+def test_filters_blank_and_inverted_segments_and_clamps_word_probabilities(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeWhisperModel:
+        def __init__(self, model_path: str, *, device: str, compute_type: str) -> None:
+            pass
+
+        def transcribe(self, audio_path: str, **kwargs: object) -> tuple[object, object]:
+            return (
+                iter(
+                    [
+                        SimpleNamespace(start=0.0, end=1.0, text="   ", words=[]),
+                        SimpleNamespace(start=2.0, end=1.5, text="inverted", words=[]),
+                        SimpleNamespace(
+                            start=1.0,
+                            end=2.5,
+                            text=" valid ",
+                            words=[
+                                SimpleNamespace(start=1.0, end=1.5, word="high", probability=1.2),
+                                SimpleNamespace(start=1.6, end=2.0, word="low", probability=-0.3),
+                            ],
+                        ),
+                    ]
+                ),
+                SimpleNamespace(language="en"),
+            )
+
+    fake_module = SimpleNamespace(WhisperModel=FakeWhisperModel)
+    monkeypatch.setattr(worker, "_import_faster_whisper", lambda: fake_module)
+
+    response = worker.transcribe(make_request(workdir, word_timestamps=True))
+
+    assert len(response.segments) == 1
+    assert response.segments[0].text == "valid"
+    assert [w.confidence for w in response.segments[0].words] == [1.0, 0.0]
+
+
+def test_auto_device_falls_back_to_cpu_when_cuda_init_fails(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_calls: list[tuple[str, str]] = []
+
+    class FakeWhisperModel:
+        def __init__(self, model_path: str, *, device: str, compute_type: str) -> None:
+            init_calls.append((device, compute_type))
+            if device == "cuda":
+                raise RuntimeError("cublas64_12.dll not found")
+
+        def transcribe(self, audio_path: str, **kwargs: object) -> tuple[object, object]:
+            return (
+                iter([SimpleNamespace(start=0.0, end=1.0, text="cpu-ok", words=[])]),
+                SimpleNamespace(language="en"),
+            )
+
+    monkeypatch.setattr(worker, "_resolve_device", lambda device: "cuda")
+    monkeypatch.setattr(
+        worker, "_import_faster_whisper", lambda: SimpleNamespace(WhisperModel=FakeWhisperModel)
+    )
+
+    response = worker.transcribe(make_request(workdir, device="auto", compute_type="auto"))
+
+    assert init_calls == [("cuda", "float16"), ("cpu", "int8")]
+    assert response.actual_device == "cpu"
+    assert response.actual_compute_type == "int8"
+    assert response.segments[0].text == "cpu-ok"
+    assert any("fell back to CPU" in warning for warning in response.warnings)

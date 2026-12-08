@@ -30,10 +30,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, id string)
 		)
 		return
 	}
-	if !s.replayEvents(w, r, flusher, id, store) {
+	ch, unsubscribe := store.Subscribe(64)
+	defer unsubscribe()
+	lastSentID, ok := s.replayEvents(w, r, flusher, id, store)
+	if !ok {
 		return
 	}
-	s.streamEvents(w, r, flusher, id, store)
+	s.streamEvents(w, r, flusher, id, ch, lastSentID)
 }
 
 func (s *Server) replayEvents(
@@ -42,12 +45,13 @@ func (s *Server) replayEvents(
 	flusher http.Flusher,
 	id string,
 	store eventStore,
-) bool {
+) (int64, bool) {
 	afterID, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
+	lastSentID := afterID
 	replay, lost, err := store.Replay(afterID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fserrors.New("internal_error", "events", err.Error(), "", nil))
-		return false
+		return lastSentID, false
 	}
 	if lost {
 		writeSSE(w, events.Event{
@@ -60,8 +64,11 @@ func (s *Server) replayEvents(
 	for _, event := range replay {
 		writeSSE(w, event)
 		flusher.Flush()
+		if event.ID > lastSentID {
+			lastSentID = event.ID
+		}
 	}
-	return true
+	return lastSentID, true
 }
 
 func (s *Server) streamEvents(
@@ -69,10 +76,9 @@ func (s *Server) streamEvents(
 	r *http.Request,
 	flusher http.Flusher,
 	id string,
-	store eventStore,
+	ch <-chan events.Event,
+	lastSentID int64,
 ) {
-	ch, unsubscribe := store.Subscribe(32)
-	defer unsubscribe()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -80,6 +86,12 @@ func (s *Server) streamEvents(
 		case <-r.Context().Done():
 			return
 		case event := <-ch:
+			if event.ID > 0 && event.ID <= lastSentID {
+				continue
+			}
+			if event.ID > lastSentID {
+				lastSentID = event.ID
+			}
 			writeSSE(w, event)
 			flusher.Flush()
 		case <-ticker.C:

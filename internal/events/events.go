@@ -24,6 +24,8 @@ const (
 	TypeHeartbeat   = "heartbeat"
 )
 
+const maxScanEventBytes = 4 * 1024 * 1024
+
 type Event struct {
 	ID            int64     `json:"id"`
 	Type          string    `json:"type"`
@@ -35,24 +37,18 @@ type Event struct {
 
 type Store struct {
 	mu          sync.Mutex
+	fileMu      sync.Mutex
 	path        string
 	jobID       string
 	nextID      int64
-	buffer      []Event
-	bufferLimit int
 	subscribers map[chan Event]struct{}
 }
 
-func NewStore(jobID, path string, bufferLimit int) (*Store, error) {
-	if bufferLimit <= 0 {
-		bufferLimit = 128
-	}
+func NewStore(jobID, path string, _ int) (*Store, error) {
 	store := &Store{
 		path:        path,
 		jobID:       jobID,
 		nextID:      1,
-		buffer:      []Event{},
-		bufferLimit: bufferLimit,
 		subscribers: map[chan Event]struct{}{},
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -62,7 +58,6 @@ func NewStore(jobID, path string, bufferLimit int) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store.buffer = trim(events, store.bufferLimit)
 	if len(events) > 0 {
 		store.nextID = events[len(events)-1].ID + 1
 	}
@@ -70,6 +65,7 @@ func NewStore(jobID, path string, bufferLimit int) (*Store, error) {
 }
 
 func (s *Store) Append(eventType string, data any) (Event, error) {
+	s.fileMu.Lock()
 	s.mu.Lock()
 	event := Event{
 		ID:            s.nextID,
@@ -80,27 +76,29 @@ func (s *Store) Append(eventType string, data any) (Event, error) {
 		Data:          data,
 	}
 	s.nextID++
-	s.buffer = append(s.buffer, event)
-	s.buffer = trim(s.buffer, s.bufferLimit)
-	subscribers := make([]chan Event, 0, len(s.subscribers))
-	for subscriber := range s.subscribers {
-		subscribers = append(subscribers, subscriber)
-	}
 	s.mu.Unlock()
 
-	if err := appendEvent(s.path, event); err != nil {
+	err := appendEvent(s.path, event)
+	s.fileMu.Unlock()
+	if err != nil {
 		return event, err
 	}
-	for _, subscriber := range subscribers {
+
+	s.mu.Lock()
+	for subscriber := range s.subscribers {
 		select {
 		case subscriber <- event:
 		default:
 		}
 	}
+	s.mu.Unlock()
 	return event, nil
 }
 
 func (s *Store) Replay(afterID int64) ([]Event, bool, error) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+
 	events, err := readEvents(s.path)
 	if err != nil {
 		return nil, false, err
@@ -143,20 +141,14 @@ func (s *Store) Subscribe(buffer int) (chan Event, func()) {
 }
 
 func (s *Store) DropReplayBefore(minID int64) {
-	s.mu.Lock()
-	filtered := make([]Event, 0, len(s.buffer))
-	for _, event := range s.buffer {
-		if event.ID >= minID {
-			filtered = append(filtered, event)
-		}
-	}
-	s.buffer = filtered
-	s.mu.Unlock()
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+
 	events, err := readEvents(s.path)
 	if err != nil {
 		return
 	}
-	filtered = filtered[:0]
+	filtered := make([]Event, 0, len(events))
 	for _, event := range events {
 		if event.ID >= minID {
 			filtered = append(filtered, event)
@@ -190,6 +182,7 @@ func readEvents(path string) ([]Event, error) {
 	defer file.Close()
 	events := []Event{}
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxScanEventBytes)
 	for scanner.Scan() {
 		var event Event
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
@@ -213,11 +206,4 @@ func writeEvents(path string, events []Event) error {
 		}
 	}
 	return nil
-}
-
-func trim(events []Event, limit int) []Event {
-	if len(events) <= limit {
-		return events
-	}
-	return append([]Event{}, events[len(events)-limit:]...)
 }

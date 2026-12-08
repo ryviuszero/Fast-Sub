@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Settings } from "lucide-react";
 import type { JobDetail, JobSummary, MockScenario, ProviderStatus } from "../../../shared/contracts/types";
 import { debugScreens, scenarioOptions } from "./fixtures";
 import { useRuntimeText, useT } from "./i18n";
@@ -164,7 +163,10 @@ export function SettingsEntry({ onClick }: { onClick: () => void }) {
   const t = useT();
   return (
     <button className="settings-entry" onClick={onClick} type="button">
-      <Settings aria-hidden="true" size={18} strokeWidth={2.2} />
+      <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" viewBox="0 0 24 24" width="18">
+        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
       <span>{t("Settings")}</span>
     </button>
   );

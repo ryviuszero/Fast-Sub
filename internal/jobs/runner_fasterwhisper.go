@@ -44,8 +44,12 @@ func (r DefaultRunner) runFasterWhisper(
 	}
 	emitProgress(emit, "transcribing", 55)
 	workerDir := filepath.Join(jobDir, "worker")
+	workerCmd := stringOption(req, "worker_command")
+	if r.env("FAST_SUB_PACKAGED_RUNTIME_ONLY") == "1" {
+		workerCmd = ""
+	}
 	response, appErr := worker.Runner{
-		Command:       stringOption(req, "worker_command"),
+		Command:       workerCmd,
 		StderrLogPath: filepath.Join(jobDir, "logs", "worker.stderr.log"),
 	}.RunSTT(ctx, filepath.Join(workerDir, "request.json"), filepath.Join(workerDir, "response.json"), worker.STTRequest{
 		JobID:          job.ID,

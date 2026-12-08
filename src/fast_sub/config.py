@@ -97,9 +97,9 @@ class SubtitleConfig(BaseModel):
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    stt: SttConfig = SttConfig()
-    translator: TranslatorConfig = TranslatorConfig()
-    subtitle: SubtitleConfig = SubtitleConfig()
+    stt: SttConfig = Field(default_factory=SttConfig)
+    translator: TranslatorConfig = Field(default_factory=TranslatorConfig)
+    subtitle: SubtitleConfig = Field(default_factory=SubtitleConfig)
 
 
 def load_config(path: Path | None) -> AppConfig:

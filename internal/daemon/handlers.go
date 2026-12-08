@@ -99,16 +99,20 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, unknownRoute())
 		return
 	}
+	runtimeConfig := s.cfg.Providers
+	if runtimeConfig.ConfigPath == "" {
+		runtimeConfig.ConfigPath = s.cfg.ConfigPath
+	}
 	if providerID := r.URL.Query().Get("provider_id"); providerID != "" {
 		mode := r.URL.Query().Get("mode")
-		runtimeConfig := s.cfg.Providers
 		if ref := r.URL.Query().Get("secret_ref"); ref != "" {
 			secret, appErr := s.secrets.consume(ref, providerID)
 			if appErr != nil {
 				writeAppError(w, appErr)
 				return
 			}
-			runtimeConfig = withProviderSecret(runtimeConfig, providerID, secret)
+			customAlias := s.configuredProviderKeyAlias(providerID)
+			runtimeConfig = withProviderSecret(runtimeConfig, providerID, customAlias, secret)
 		}
 		result, ok := providers.TestMode(r.Context(), runtimeConfig, providerID, mode)
 		if !ok {
@@ -118,7 +122,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		writeOK(w, map[string]any{"provider": providerResponse(result)})
 		return
 	}
-	writeOK(w, map[string]any{"providers": providers.List(r.Context(), s.cfg.Providers)})
+	writeOK(w, map[string]any{"providers": providers.List(r.Context(), runtimeConfig)})
 }
 
 type createSecretRequest struct {
@@ -258,12 +262,27 @@ func stringOption(options map[string]any, key string) string {
 	return ""
 }
 
-func withProviderSecret(cfg providers.RuntimeConfig, providerID, secret string) providers.RuntimeConfig {
+func (s *Server) configuredProviderKeyAlias(providerID string) string {
+	view := s.currentConfigView()
+	if nested, ok := view.APIProviders[providerID].(map[string]any); ok {
+		if alias, ok := nested["api_key_alias"].(string); ok {
+			return strings.TrimSpace(alias)
+		}
+	}
+	if providerID == "api-openai-transcription" && view.OpenAICompatible != nil {
+		if alias, ok := view.OpenAICompatible["api_key_alias"].(string); ok {
+			return strings.TrimSpace(alias)
+		}
+	}
+	return ""
+}
+
+func withProviderSecret(cfg providers.RuntimeConfig, providerID, customAlias, secret string) providers.RuntimeConfig {
 	previousEnv := cfg.Env
 	if previousEnv == nil {
 		previousEnv = providers.DefaultRuntimeConfig().Env
 	}
-	allowed := providerSecretEnvNames(providerID)
+	allowed := providerSecretEnvNames(providerID, customAlias)
 	cfg.Env = func(key string) string {
 		if allowed[key] {
 			return secret
@@ -273,10 +292,13 @@ func withProviderSecret(cfg providers.RuntimeConfig, providerID, secret string) 
 	return cfg
 }
 
-func providerSecretEnvNames(providerID string) map[string]bool {
+func providerSecretEnvNames(providerID, customAlias string) map[string]bool {
 	allowed := map[string]bool{
 		"FAST_SUB_OPENAI_API_KEY": true,
 		"OPENAI_API_KEY":          true,
+	}
+	if customAlias != "" && customAlias != "openai-default" {
+		allowed[customAlias] = true
 	}
 	switch providerID {
 	case "api-openai-chat":
@@ -326,11 +348,14 @@ func (s *Server) deleteJob(w http.ResponseWriter, id string) {
 func parseJobRoute(path string) (string, string, bool) {
 	rest := strings.TrimPrefix(path, "/v1/jobs/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
+	if len(parts) == 0 || len(parts) > 2 || parts[0] == "" {
 		return "", "", false
 	}
 	action := ""
-	if len(parts) > 1 {
+	if len(parts) == 2 {
+		if parts[1] == "" {
+			return "", "", false
+		}
 		action = parts[1]
 	}
 	return parts[0], action, true
@@ -339,11 +364,14 @@ func parseJobRoute(path string) (string, string, bool) {
 func parseModelRoute(path string) (string, string, bool) {
 	rest := strings.TrimPrefix(path, "/v1/models/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
+	if len(parts) == 0 || len(parts) > 2 || parts[0] == "" {
 		return "", "", false
 	}
 	action := ""
-	if len(parts) > 1 {
+	if len(parts) == 2 {
+		if parts[1] == "" {
+			return "", "", false
+		}
 		action = parts[1]
 	}
 	return parts[0], action, true

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -139,11 +139,13 @@ dependencies = [
     { name = "pydantic" },
     { name = "pysubs2" },
     { name = "rich" },
-    { name = "sacrebleu" },
     { name = "typer" },
 ]
 
 [package.optional-dependencies]
+benchmark = [
+    { name = "sacrebleu" },
+]
 local-asr = [
     { name = "faster-whisper" },
 ]
@@ -168,11 +170,11 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.10.0" },
     { name = "pysubs2", specifier = ">=1.8.0" },
     { name = "rich", specifier = ">=13.9.0" },
-    { name = "sacrebleu", specifier = ">=2.5.0" },
+    { name = "sacrebleu", marker = "extra == 'benchmark'", specifier = ">=2.5.0" },
     { name = "sentencepiece", marker = "extra == 'local-translate'", specifier = ">=0.2.0" },
     { name = "typer", specifier = ">=0.15.0" },
 ]
-provides-extras = ["local-asr", "local-translate"]
+provides-extras = ["benchmark", "local-asr", "local-translate"]
 
 [package.metadata.requires-dev]
 dev = [

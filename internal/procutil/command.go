@@ -21,12 +21,21 @@ type CompletedProcess struct {
 // Run starts a subprocess, captures stdout/stderr, and tears down the whole
 // process tree when the context is canceled.
 func Run(ctx context.Context, name string, args []string, env []string, tailLimit int) CompletedProcess {
+	return RunWithInput(ctx, name, args, env, nil, tailLimit)
+}
+
+// RunWithInput starts a subprocess with optional stdin bytes, captures stdout/stderr,
+// and tears down the whole process tree when the context is canceled.
+func RunWithInput(ctx context.Context, name string, args []string, env []string, stdin []byte, tailLimit int) CompletedProcess {
 	cmd := exec.Command(name, args...)
 	cmd.Env = env
 	configureCommand(cmd)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 

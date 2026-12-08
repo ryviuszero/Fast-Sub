@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"fast-sub/internal/cli"
 )
@@ -10,7 +12,9 @@ import (
 var version = "0.1.0-dev"
 
 func main() {
-	os.Exit(cli.Run(context.Background(), cli.Config{
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(cli.Run(ctx, cli.Config{
 		Args:    os.Args[1:],
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,

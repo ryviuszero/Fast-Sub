@@ -194,6 +194,9 @@ export interface CreateJobRequest {
   translationModelId?: string;
   translationUploadConfirmed?: boolean;
   remoteUploadConfirmed: boolean;
+  device?: ConfigViewModel["device"];
+  keepTempFiles?: boolean;
+  wordTimestamps?: "auto" | "on" | "off";
 }
 
 export interface JobResult {

@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,8 @@ import (
 
 	appconfig "fast-sub/internal/config"
 	fserrors "fast-sub/internal/errors"
+	"fast-sub/internal/procutil"
+	"fast-sub/internal/translate"
 )
 
 type translateCLIResult struct {
@@ -105,6 +106,13 @@ func (r DefaultRunner) runTranslateSRTBridge(ctx context.Context, req CreateRequ
 		}
 	}
 	emitProgress(emit, "validating", 10)
+	if provider == "api-openai-chat" {
+		return r.runNativeOpenAITranslate(ctx, req, sourceLanguage, targetLanguage, output, emit)
+	}
+	if isWebTranslationProvider(provider) {
+		return r.runNativeWebTranslate(ctx, req, provider, sourceLanguage, targetLanguage, output, emit)
+	}
+
 	command, baseArgs, appErr := r.resolveTranslateCLI(provider)
 	if appErr != nil {
 		return Result{}, appErr
@@ -114,44 +122,24 @@ func (r DefaultRunner) runTranslateSRTBridge(ctx context.Context, req CreateRequ
 		return Result{}, appErr
 	}
 	started := time.Now()
-	execCtx := ctx
-	cancelExec := func() {}
-	if isWebTranslationProvider(provider) {
-		execCtx, cancelExec = context.WithTimeout(ctx, webTranslationJobTimeout)
-	}
-	defer cancelExec()
-	cmd := exec.CommandContext(execCtx, command, append(baseArgs, args...)...)
-	cmd.Env = translateEnvForRunner(provider, req, r)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 	emitProgress(emit, "translating", 35)
-	err := cmd.Run()
+	completed := procutil.Run(ctx, command, append(baseArgs, args...), translateEnvForRunner(provider, req, r), 8192)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Result{}, fserrors.New(fserrors.CodeCanceled, "translating", "job was canceled.", "", nil)
 	}
-	if isWebTranslationProvider(provider) && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-		return Result{}, fserrors.New(
-			fserrors.CodeProviderUnavailable,
-			"translating",
-			providerDisplayName(provider)+" web translation timed out after 3 minutes.",
-			"Web translation is intended for small files. Try a smaller file, split the text, or use local/API translation instead.",
-			map[string]any{
-				"provider":        provider,
-				"timeout_seconds": int(webTranslationJobTimeout.Seconds()),
-			},
-		)
-	}
-	parsed, parseErr := parseTranslateJSON(stdout.Bytes())
-	if err != nil {
+	parsed, parseErr := parseTranslateJSON([]byte(completed.Stdout))
+	if completed.Err != nil {
 		if parsed.Code != "" {
 			return Result{}, fserrors.New(mapTranslateErrorCode(parsed.Code), stringDefault(parsed.Stage, "translating"), parsed.Message, parsed.ActionHint, map[string]any{"provider": provider})
 		}
-		return Result{}, fserrors.New(fserrors.CodeProviderUnavailable, "translating", "translation CLI failed: "+redactedTail(stderr.String()), "Check provider configuration and retry.", map[string]any{"exit_error": fserrors.Redact(err.Error())})
+		tail := completed.Stderr
+		if tail == "" {
+			tail = completed.Err.Error()
+		}
+		return Result{}, fserrors.New(fserrors.CodeProviderUnavailable, "translating", "translation CLI failed: "+redactedTail(tail), "Check provider configuration and retry.", map[string]any{"exit_error": fserrors.Redact(completed.Err.Error())})
 	}
 	if parseErr != nil {
-		return Result{}, fserrors.New(fserrors.CodeWorkerProtocol, "translating", "translation CLI did not return valid JSON: "+parseErr.Error(), "Check fast-sub translate compatibility.", map[string]any{"stderr_tail": redactedTail(stderr.String())})
+		return Result{}, fserrors.New(fserrors.CodeWorkerProtocol, "translating", "translation CLI did not return valid JSON: "+parseErr.Error(), "Check fast-sub translate compatibility.", map[string]any{"stderr_tail": redactedTail(completed.Stderr)})
 	}
 	resultPath := stringDefault(stringDefault(parsed.SRTPath, parsed.OutputPath), bridgeOutput)
 	if plainTextInput && isPlainTextTranslationInput(output) {
@@ -171,6 +159,259 @@ func (r DefaultRunner) runTranslateSRTBridge(ctx context.Context, req CreateRequ
 		Model:      req.Model,
 		Warnings:   parsed.Warnings,
 	}, nil
+}
+
+func (r DefaultRunner) runNativeOpenAITranslate(
+	ctx context.Context,
+	req CreateRequest,
+	sourceLanguage string,
+	targetLanguage string,
+	output string,
+	emit func(Update),
+) (Result, *fserrors.AppError) {
+	started := time.Now()
+	cues, layout, plainInput, appErr := loadTranslateInput(req.InputPath)
+	if appErr != nil {
+		return Result{}, appErr
+	}
+	model := resolveOpenAIChatModel(r, req)
+	baseURL := resolveOpenAIChatBaseURL(r, req)
+	apiKey := resolveOpenAIChatAPIKey(r, req)
+	timeoutSec := floatOption(req, "timeout")
+	if timeoutSec <= 0 {
+		timeoutSec = 60
+	}
+
+	var translations map[int]string
+	var warnings []string
+	if len(cues) > 0 {
+		emitProgress(emit, "translating", 35)
+		translations, warnings, appErr = translate.TranslateOpenAI(ctx, cues, translate.OpenAIOptions{
+			BaseURL:    baseURL,
+			APIKey:     apiKey,
+			Model:      model,
+			SourceLang: sourceLanguage,
+			TargetLang: targetLanguage,
+			Mode:       translateMode(req),
+			BatchSize:  translationBatchSize(req, "api-openai-chat"),
+			Timeout:    time.Duration(timeoutSec * float64(time.Second)),
+			OnProgress: func(done, total int) {
+				if total > 0 {
+					emitProgress(emit, "translating", 35+(done*55)/total)
+				}
+			},
+		})
+		if appErr != nil {
+			return Result{}, appErr
+		}
+	} else {
+		translations = map[int]string{}
+	}
+	if appErr := writeTranslatedNativeOutput(output, req, cues, layout, plainInput, translations); appErr != nil {
+		return Result{}, appErr
+	}
+	emitProgress(emit, "finalizing", 95)
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return Result{
+		InputPath:  req.InputPath,
+		OutputPath: output,
+		Language:   sourceLanguage,
+		Segments:   len(cues),
+		ElapsedSec: time.Since(started).Seconds(),
+		Provider:   "api-openai-chat",
+		Model:      model,
+		Warnings:   warnings,
+	}, nil
+}
+
+func (r DefaultRunner) runNativeWebTranslate(
+	ctx context.Context,
+	req CreateRequest,
+	provider string,
+	sourceLanguage string,
+	targetLanguage string,
+	output string,
+	emit func(Update),
+) (Result, *fserrors.AppError) {
+	started := time.Now()
+	cues, layout, plainInput, appErr := loadTranslateInput(req.InputPath)
+	if appErr != nil {
+		return Result{}, appErr
+	}
+	helperCmd := strings.TrimSpace(r.env(webTranslateHelperCommandEnv))
+	var helperArgs []string
+	_ = json.Unmarshal([]byte(strings.TrimSpace(r.env(webTranslateHelperArgsEnv))), &helperArgs)
+
+	timeoutSec := floatOption(req, "timeout")
+	if timeoutSec <= 0 {
+		timeoutSec = 60
+	}
+	sleepSec := floatOption(req, "sleep_seconds")
+
+	execCtx, cancelExec := context.WithTimeout(ctx, webTranslationJobTimeout)
+	defer cancelExec()
+
+	var translations map[int]string
+	var warnings []string
+	if len(cues) > 0 {
+		emitProgress(emit, "translating", 35)
+		translations, warnings, appErr = translate.TranslateWeb(execCtx, cues, translate.WebOptions{
+			Provider:          provider,
+			SourceLang:        sourceLanguage,
+			TargetLang:        targetLanguage,
+			HelperCommand:     helperCmd,
+			HelperArgs:        helperArgs,
+			ElectronRunAsNode: r.env("ELECTRON_RUN_AS_NODE") == "1",
+			Env:               r.env,
+			Timeout:           time.Duration(timeoutSec * float64(time.Second)),
+			SleepBetween:      time.Duration(sleepSec * float64(time.Second)),
+			OnProgress: func(done, total int) {
+				if total > 0 {
+					emitProgress(emit, "translating", 35+(done*55)/total)
+				}
+			},
+		})
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return Result{}, fserrors.New(fserrors.CodeCanceled, "translating", "job was canceled.", "", nil)
+		}
+		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+			return Result{}, fserrors.New(
+				fserrors.CodeProviderUnavailable,
+				"translating",
+				providerDisplayName(provider)+" web translation timed out after 3 minutes.",
+				"Web translation is intended for small files. Try a smaller file, split the text, or use local/API translation instead.",
+				map[string]any{
+					"provider":        provider,
+					"timeout_seconds": int(webTranslationJobTimeout.Seconds()),
+				},
+			)
+		}
+		if appErr != nil {
+			return Result{}, appErr
+		}
+	} else {
+		translations = map[int]string{}
+	}
+	if appErr := writeTranslatedNativeOutput(output, req, cues, layout, plainInput, translations); appErr != nil {
+		return Result{}, appErr
+	}
+	emitProgress(emit, "finalizing", 95)
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return Result{
+		InputPath:  req.InputPath,
+		OutputPath: output,
+		Language:   sourceLanguage,
+		Segments:   len(cues),
+		ElapsedSec: time.Since(started).Seconds(),
+		Provider:   provider,
+		Model:      req.Model,
+		Warnings:   warnings,
+	}, nil
+}
+
+func loadTranslateInput(inputPath string) ([]translate.Cue, []translate.PlainTextLine, bool, *fserrors.AppError) {
+	raw, err := os.ReadFile(inputPath)
+	if err != nil {
+		return nil, nil, false, fserrors.New(fserrors.CodeInvalidInput, "translating", "subtitle input could not be read: "+err.Error(), "Choose a readable subtitle or text file.", nil)
+	}
+	if isPlainTextTranslationInput(inputPath) {
+		layout, cues := translate.ParsePlainTextLines(string(raw))
+		return cues, layout, true, nil
+	}
+	return translate.ParseSRT(string(raw)), nil, false, nil
+}
+
+func writeTranslatedNativeOutput(
+	output string,
+	req CreateRequest,
+	cues []translate.Cue,
+	layout []translate.PlainTextLine,
+	plainInput bool,
+	translations map[int]string,
+) *fserrors.AppError {
+	var rendered string
+	if plainInput && isPlainTextTranslationInput(output) {
+		rendered = translate.RenderPlainTextLines(layout, cues, translations)
+	} else if plainInput {
+		synthetic := make([]translate.Cue, len(cues))
+		for i, cue := range cues {
+			start := i * 2
+			end := start + 2
+			cue.Timing = srtTimestamp(start) + " --> " + srtTimestamp(end)
+			synthetic[i] = cue
+		}
+		rendered = translate.RenderSRT(synthetic, translations, translateMode(req))
+	} else if isPlainTextTranslationInput(output) {
+		lines := make([]string, 0, len(cues))
+		for _, cue := range cues {
+			text := translate.CollapseLines(translations[cue.Index])
+			if text == "" {
+				text = translate.CollapseLines(cue.Text)
+			}
+			lines = append(lines, text)
+		}
+		rendered = strings.Join(lines, "\n\n")
+	} else {
+		rendered = translate.RenderSRT(cues, translations, translateMode(req))
+	}
+	if err := translate.WriteAtomic(output, []byte(rendered)); err != nil {
+		return classifyWriteError("translating", "write translation output: "+err.Error())
+	}
+	return nil
+}
+
+func resolveOpenAIChatModel(r DefaultRunner, req CreateRequest) string {
+	if model := strings.TrimSpace(req.Model); model != "" {
+		return model
+	}
+	if model := strings.TrimSpace(openAIProviderConfigFromRunner(r, "api-openai-chat").Model); model != "" {
+		return model
+	}
+	if model := strings.TrimSpace(r.env("FAST_SUB_OPENAI_CHAT_MODEL")); model != "" {
+		return model
+	}
+	return strings.TrimSpace(r.env("OPENAI_MODEL"))
+}
+
+func resolveOpenAIChatBaseURL(r DefaultRunner, req CreateRequest) string {
+	if baseURL := strings.TrimSpace(stringOption(req, "base_url")); baseURL != "" {
+		return baseURL
+	}
+	if baseURL := strings.TrimSpace(openAIProviderConfigFromRunner(r, "api-openai-chat").BaseURL); baseURL != "" {
+		return baseURL
+	}
+	if baseURL := strings.TrimSpace(r.env("FAST_SUB_OPENAI_BASE_URL")); baseURL != "" {
+		return baseURL
+	}
+	if baseURL := strings.TrimSpace(r.env("OPENAI_BASE_URL")); baseURL != "" {
+		return baseURL
+	}
+	return "https://api.openai.com/v1"
+}
+
+func resolveOpenAIChatAPIKey(r DefaultRunner, req CreateRequest) string {
+	if value := strings.TrimSpace(req.Extra["openai_chat_api_key"]); value != "" {
+		return value
+	}
+	providerConfig := openAIProviderConfigFromRunner(r, "api-openai-chat")
+	keyEnv := normalizeOpenAIKeyEnv(providerConfig.APIKeyEnv)
+	if keyEnv == "" {
+		keyEnv = "FAST_SUB_OPENAI_CHAT_API_KEY"
+	}
+	if value := strings.TrimSpace(r.env(keyEnv)); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(r.env("FAST_SUB_OPENAI_CHAT_API_KEY")); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(r.env("FAST_SUB_OPENAI_API_KEY")); value != "" {
+		return value
+	}
+	return strings.TrimSpace(r.env("OPENAI_API_KEY"))
 }
 
 func (r DefaultRunner) translateArgs(req CreateRequest, input, provider, sourceLanguage, targetLanguage, output string) ([]string, *fserrors.AppError) {
@@ -369,14 +610,17 @@ func translatedSRTCueTexts(srt string) []string {
 			current = nil
 		}
 	}
-	for _, line := range strings.Split(srt, "\n") {
+	lines := strings.Split(srt, "\n")
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			flush()
 			continue
 		}
-		if _, err := strconv.Atoi(trimmed); err == nil {
-			continue
+		if len(current) == 0 && i+1 < len(lines) && strings.Contains(lines[i+1], " --> ") {
+			if _, err := strconv.Atoi(trimmed); err == nil {
+				continue
+			}
 		}
 		if strings.Contains(trimmed, " --> ") {
 			continue
@@ -478,6 +722,7 @@ func translateEnv(provider string, getenv func(string) string) []string {
 	if getenv("UV_CACHE_DIR") == "" {
 		env = append(env, "UV_CACHE_DIR=.uv-cache")
 	}
+	env = append(env, "FAST_SUB_NO_DOTENV=1")
 	env = appendPythonUTF8Env(env)
 	return env
 }
@@ -692,8 +937,6 @@ func translateExtra(provider string) string {
 	switch provider {
 	case "local-nllb-ct2":
 		return "local-translate"
-	case "web-bing", "web-google":
-		return "web-translate"
 	default:
 		return ""
 	}

@@ -371,3 +371,73 @@ func fixtureEntry(payload []byte) ManifestEntry {
 		MinDiskFreeBytes: 2,
 	}
 }
+
+func TestSingleFileModelPlanIncludesModelScopeMirror(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	entry, ok := BuiltInManifest().Get("whispercpp-base")
+	if !ok {
+		t.Fatal("missing whispercpp-base")
+	}
+	plan, err := store.Plan(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Files) != 1 || len(plan.Files[0].DownloadURLs) < 2 {
+		t.Fatalf("expected mirror fallback URLs for single-file model, got %#v", plan.Files)
+	}
+	if !strings.Contains(strings.Join(plan.Files[0].DownloadURLs, " "), "modelscope.cn") {
+		t.Fatalf("expected modelscope mirror in %#v", plan.Files[0].DownloadURLs)
+	}
+}
+
+func TestInstallCanceledAbortsWithoutRetryingFallbackMirror(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	entry := fixtureEntry([]byte("hello"))
+	entry.RequiredFiles[0].URLs = []string{"https://primary.test/model.bin", "https://mirror.test/model.bin"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	backend := &cancelOnCallBackend{cancel: cancel}
+	_, appErr := store.Install(ctx, entry, InstallOptions{
+		Backend:   backend,
+		FreeSpace: func(string) (int64, error) { return 1 << 30, nil },
+	})
+	if appErr == nil || appErr.Code != "canceled" {
+		t.Fatalf("expected canceled error, got %#v", appErr)
+	}
+	if backend.calls != 1 {
+		t.Fatalf("expected cancel to skip secondary mirror, got %d calls", backend.calls)
+	}
+}
+
+type cancelOnCallBackend struct {
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (b *cancelOnCallBackend) Download(_ context.Context, _ DownloadRequest) (DownloadResult, error) {
+	b.calls++
+	b.cancel()
+	return DownloadResult{}, context.Canceled
+}
+
+func TestAcquireLockDoesNotStealLiveProcessLockEvenWhenOld(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	entry := fixtureEntry([]byte("hello"))
+	lockDir := filepath.Join(store.Root, lockDirName)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(lockDir, entry.ID+".lock")
+	if err := os.WriteFile(lockPath, []byte(fmt.Sprintf("pid=%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-10 * time.Hour)
+	if err := os.Chtimes(lockPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.acquireLock(entry, time.Second); err == nil {
+		t.Fatal("expected acquireLock to respect live pid lock regardless of mtime")
+	}
+}
+

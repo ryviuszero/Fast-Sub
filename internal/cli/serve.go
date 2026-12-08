@@ -48,6 +48,7 @@ func runServe(ctx context.Context, cfg Config, args []string) int {
 		return commandError(cfg, "serve", true, fserrors.New("internal_error", "serve", err.Error(), "", nil))
 	}
 	<-ctx.Done()
+	server.Wait()
 	return fserrors.ExitOK
 }
 

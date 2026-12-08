@@ -98,16 +98,21 @@ func (b HTTPBackend) Download(ctx context.Context, request Request) (Result, err
 		restarted = true
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, request.URL, nil)
+	resp, err := doDownloadRequest(ctx, client, request.URL, resumeFrom)
 	if err != nil {
-		return Result{}, fmt.Errorf("invalid download URL: %s", RedactURL(request.URL))
+		return Result{}, err
 	}
-	if resumeFrom > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeFrom))
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return Result{}, fmt.Errorf("download %s failed: request failed", RedactURL(request.URL))
+	if resumeFrom > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp.Body.Close()
+		if err := removePartAndMeta(request.PartPath); err != nil {
+			return Result{}, err
+		}
+		resumeFrom = 0
+		restarted = true
+		resp, err = doDownloadRequest(ctx, client, request.URL, 0)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -132,6 +137,12 @@ func (b HTTPBackend) Download(ctx context.Context, request Request) (Result, err
 	if err != nil {
 		return Result{}, fmt.Errorf("open part file: %w", err)
 	}
+	newMeta := metadata{
+		URL:          request.URL,
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+	}
+	_ = writeMetadata(request.PartPath, newMeta)
 	startFrom := resumeFrom
 	currentDownloaded := resumeFrom
 	total := responseTotal(resp.Header.Get("Content-Length"), startFrom, appendMode)
@@ -151,12 +162,6 @@ func (b HTTPBackend) Download(ctx context.Context, request Request) (Result, err
 	if closeErr != nil {
 		return Result{}, fmt.Errorf("close part file: %w", closeErr)
 	}
-	newMeta := metadata{
-		URL:          request.URL,
-		ETag:         resp.Header.Get("ETag"),
-		LastModified: resp.Header.Get("Last-Modified"),
-	}
-	_ = writeMetadata(request.PartPath, newMeta)
 	return Result{
 		URL:           RedactURL(request.URL),
 		Path:          request.PartPath,
@@ -169,6 +174,21 @@ func (b HTTPBackend) Download(ctx context.Context, request Request) (Result, err
 		AcceptRanges:  resp.Header.Get("Accept-Ranges"),
 		ContentLength: contentLength(resp.Header.Get("Content-Length")),
 	}, nil
+}
+
+func doDownloadRequest(ctx context.Context, client *http.Client, rawURL string, resumeFrom int64) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid download URL: %s", RedactURL(rawURL))
+	}
+	if resumeFrom > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeFrom))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download %s failed: request failed", RedactURL(rawURL))
+	}
+	return resp, nil
 }
 
 func defaultHTTPClient() *http.Client {
